@@ -1,0 +1,18 @@
+{
+  "kind": "synthetic-http-contract-around-captured-bodies",
+  "notes": "HTTP test responses are deterministic mock fixtures, not new live captures. The error body and quote were previously captured. Only the 64-byte nonce case returns the quote.",
+  "unreachable_models": [
+    "qwen38-27b",
+    "qwen36-27b",
+    "deepgram/general-nova-3"
+  ],
+  "modules_failure": {
+    "status": 502,
+    "body_file": "modules-502.txt"
+  },
+  "tdx_nonce": {
+    "accepted_bytes": 64,
+    "wrong_length_status": 400,
+    "quote_file": "tdx-quote.bin"
+  }
+}

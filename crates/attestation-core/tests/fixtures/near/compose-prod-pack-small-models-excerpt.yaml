@@ -1,0 +1,30 @@
+# Recorded excerpt of nearai/cvm-compose-files prod/pack-small-models.yaml
+# @ 054aa2b921fba7b644258941efe9dcacb5038a5e (live NEAR capture 26 Nov 2026).
+# The full file is ~189 KB; this fixture keeps one service per image shape.
+services:
+  qwen38-proxy:
+    image: nearaidev/vllm-proxy-rs@sha256:ed8537214f2c5cc5e3fba237c480162af9c298ee60a9b3cbdb68ba2c346d7bb4
+  qwen38-vllm:
+    image: docker.io/nearaidev/vllm@sha256:1ed179af333e0bb2c5724858c7e68a6e268e0edd02ddb67f6105157287cd5c9a
+  qwen38-sglang:
+    image: docker.io/nearaidev/sglang@sha256:2321e3c217f0757fe285187d28553183f051b8d1ceccb0deb6a7459c43ed3a45
+  glm53-sglang:
+    image: docker.io/nearaidev/sglang@sha256:0ca61f6ab34faafa41c220ff5eb64c7026b3ada16a87147a0d75680f91a14b50
+  glm53-admission-sglang:
+    image: docker.io/nearaidev/sglang@sha256:da8d4e4b5ec667499b58a21e56050aae9bcfc4df9669b3ac27e2e20af033d681
+  uv:
+    image: ghcr.io/astral-sh/uv@sha256:4f5d923c9dcea037f57bda425dd209f3ec643da2f0b74227f68d09dab0b3bb36
+  pd-router-vllm:
+    image: docker.io/nearaidev/vllm@sha256:cc0066b599ab2d2c75a4b06ed7df4711cb181d110d5448dde894e17661e4c405
+  request-bounds-vllm:
+    image: docker.io/nearaidev/vllm@sha256:2d0f065eff326629b3e8938e36b1b31b1541b8b9b9c0f2ae85da68c12be20f05
+  dcgm:
+    image: nvcr.io/nvidia/k8s/dcgm-exporter@sha256:ed594cf53fe6942e84b07b0740cdcbb249fa4b39cb21feeebf93881ae51f0b5e
+  privacy-filter:
+    image: privacy-filter-hf
+  shell:
+    image: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+  web:
+    image: nginx@sha256:9e596d26590907ed433eb53c83c4016038025d4e004b15922786ba85c8957264
+  curl:
+    image: curlimages/curl@sha256:d94d07ba9e7d6de898b6d96c1a072f6f8266c687af78a74f380087a0addf5d17

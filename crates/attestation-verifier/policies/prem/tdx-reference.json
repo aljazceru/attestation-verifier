@@ -1,0 +1,19 @@
+{
+  "source_url": "https://github.com/prem-research/confidential-policies/blob/61ea413bb991b729c96433a1d43cd0838f7c2bfc/tdx/policy.rego",
+  "source_sha256": "07965cc61e52608e012dbcc885f99cb07f3ffcfffe4442853127a7aa76467173",
+  "nvidia_policy_source_url": "https://github.com/prem-research/confidential-policies/blob/61ea413bb991b729c96433a1d43cd0838f7c2bfc/nvidia/policy.rego",
+  "nvidia_policy_sha256": "7026ec72a5660792605e82e37661ea180fbbe5210ff3a67b5677606e261d2e01",
+  "tee_tcb_svn_min": [7, 3, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  "tdattributes_allowed": [0, 0, 0, 16, 0, 0, 0, 0],
+  "tdattributes_required": [0, 0, 0, 16, 0, 0, 0, 0],
+  "xfam_allowed": [231, 2, 6, 0, 0, 0, 0, 0],
+  "reference_kind": "documented illustrative July2026 baseline; explicitly unpinned, not a model/release approval",
+  "documented_baseline": {
+    "mrtd": "7348651a34b2d2d3462822e3a750ec6110125f36757c78480bbfc69cc0d21fb001a1ced3ee19747dda8f750c3bc8f876",
+    "mrseam": "aef4ed3e686fe6cf44c9a8d1cc63105443b558ac4f40c282abf78271e9a4586c50408c8584c7b43fd21edb736700ba5f",
+    "rtmr0": "1186572fbf5ba745c0a78870c91b136407a28523c8cd5914c86c1bca61c9e767245b403ad4966b8322728bff66893640",
+    "rtmr1": "94f3c46bfc3898702ccbdbd4bcaf13b65319bae159d7f6b69d7407e229a5cca453453082233fbf1a8802bdc9a620b929",
+    "rtmr2": "eb58944d4dcde0d57e09664799f2e3e18aed927d52aac4342b21b9d39132ed3cca75901257543e5670dc64e7311bb594",
+    "rtmr3": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

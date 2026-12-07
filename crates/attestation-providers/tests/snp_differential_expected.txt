@@ -1,0 +1,15 @@
+input | monitor outcome | shared outcome | same?
+fixture near-tinfoil-router chain | Ok | Ok | yes
+fixture turin chain | Ok | Ok | yes
+fixture near-tinfoil-router TCB appraisal | not_proven=None; out_of_date=None | not_proven=None; out_of_date=None | yes
+fixture turin TCB appraisal | not_proven=Some("no Turin bootloader/TEE/SNP/FMC minimum is enforced (AMD-SB-3034 values withdrawn 2026-09-24; AMD's 2026 SNP firmware values are not adopted by this policy yet); TCB not proven"); out_of_date=None | not_proven=Some("no Turin bootloader/TEE/SNP/FMC minimum is enforced (AMD-SB-3034 values withdrawn 2026-09-24; AMD's 2026 SNP firmware values are not adopted by this policy yet); TCB not proven"); out_of_date=None | yes
+synthetic valid chain | Ok | Ok | yes
+synthetic empty valid CRL | Ok | Ok | yes
+stale CRL | Err: Collateral fetch failed: AMD KDS CRL is stale (nextUpdate Jan  1 00:00:00 2021 +00:00) | Err: AMD KDS CRL is outside its validity period | no
+CRL wrong issuer | Err: Certificate parsing failed: AMD KDS CRL issuer CN=Different ARK does not match the chain ARK | Err: AMD KDS CRL is not issued by the pinned AMD Genoa ARK | no
+CRL bad signature | Err: Certificate parsing failed: AMD KDS CRL signature does not verify under ARK: signature verification error | Err: AMD KDS CRL signature is invalid | no
+CRL revoked ASK serial | Err: Certificate parsing failed: AMD KDS CRL revokes a certificate in the attestation chain | Err: AMD KDS CRL revokes a certificate in the pinned Genoa chain | no
+expired VCEK certificate | Err: Certificate parsing failed: VCEK is outside its validity window (Jan  1 00:00:00 2020 +00:00..Jan  1 00:00:00 2021 +00:00) | Err: VCEK is outside its validity window | no
+wrong generation input for turin fixture | Ok | Err: reported TCB does not match VCEK cert TCB | no
+tampered report measurement | Err: AMD SEV-SNP verification failed: SNP signature verification failed: VEK does not sign the attestation report: signature::Error { source: None } | Err: SEV-SNP report signature is invalid | no
+certificate TCB above current TCB | Err: Policy check failed: VCEK cert TCB bl=1 tee=2 snp=3 ucode=4 exceeds current TCB bl=1 tee=2 snp=3 ucode=3 | Err: VCEK cert TCB exceeds current TCB | no

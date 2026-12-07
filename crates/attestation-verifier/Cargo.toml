@@ -1,0 +1,60 @@
+[package]
+name = "attestation-verifier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-trust TEE attestation verifier for confidential inference providers"
+
+[[bin]]
+name = "attestation-verifier"
+path = "src/main.rs"
+
+[dependencies]
+attestation-providers = { path = "../attestation-providers" }
+
+# Async runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+futures-util = "0.3"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Error handling
+anyhow = "1"
+
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# HTTP client
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
+
+# Crypto / encoding
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+flate2 = "1"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Timestamps
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+
+# SQLite run history. rusqlite >=0.40.1 requires libsqlite3-sys >=0.38.2,
+# whose bundled build embeds SQLite 3.53.2 — the first SQLite release fixing
+# CVE-2026-11822/CVE-2026-11824 (FTS5 heap overflow/memory corruption).
+# 0.40.2 lowers the required Rust toolchain to 1.88.
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+
+# UUID generation (Chutes nonces)
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+attestation-providers = { path = "../attestation-providers", features = ["test-util"] }
+
+[build-dependencies]
+sha2 = "0.10"
+hex = "0.4"

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/attestation-core",
+    "crates/attestation-providers",
+    "crates/attestation-verifier",
+]
+exclude = ["sdk"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/aljazceru/attestation-verifier"
+
+# Line tables keep file:line in panics and backtraces without full debug
+# info for ~500 dependencies: faster links and a smaller build. To debug the
+# verifier itself, turn its debug info back on with a Cargo --config profile
+# override.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.attestation-verifier]
+debug = 0
+
+[profile.test.package.attestation-verifier]
+debug = 0

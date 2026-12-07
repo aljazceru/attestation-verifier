@@ -1,0 +1,68 @@
+{
+  "captured_at": "2026-10-17",
+  "captured_by": "attestation-verifier test capture via direct HTTPS requests",
+  "source": {
+    "gateway": "https://gateway.prem.io",
+    "endpoints": [
+      "/attestation/modules?model=<id>",
+      "/attestation/tdx?model=deepseek-v4.1-flash&nonce=<64-byte-hex>",
+      "/attestation/nvidia?model=nvidia/nemotron-3-ultra-550b-a55b&nonce=<32-byte-hex>",
+      "https://nras.attestation.nvidia.com/.well-known/jwks.json"
+    ]
+  },
+  "notes": [
+    "Artifacts contain public attestation evidence, discovery responses, verifier challenges, and vendor public keys; capture alone is not cryptographic verification. No API keys, session ids, or credential material is recorded; bearer authentication was sent over TLS to the provider only.",
+    "tdx-quote.bin is the raw Intel TDX quote (5247 bytes) returned for the 64-byte challenge in tdx-challenge.json; its report_data echoes the full nonce.",
+    "nvidia-eat.json is the NVIDIA detached-EAT bundle ([[\"JWT\", overall], {GPU-0..7}]) returned for the 32-byte challenge in nvidia-challenge.json.",
+    "nvidia-jwks.json is a bounded single-key subset of NVIDIA's public NRAS JWKS containing only the kid that signed the captured tokens.",
+    "modules-*.json are real module-discovery responses; earlier captured 16-byte bodies were HTTP 502 error bodies and are intentionally not fixtures.",
+    "The CPU quote was captured for model deepseek-v4.1-flash and the GPU EAT for nvidia/nemotron-3-ultra-550b-a55b; they are independent captures and are not claimed to be one session.",
+    "modules-502.txt retains the previously captured Qwen 3.6 discovery error body. http-cases.json is explicitly a synthetic HTTP contract, not a captured successful or authenticated response."
+  ],
+  "files": {
+    "tdx-quote.bin": {
+      "kind": "intel-tdx-quote",
+      "sha256": "2c36127c44231724e30d27b86f010de1874f67190d92eb32feb9e6ebe45490f1",
+      "bytes": 5247
+    },
+    "tdx-challenge.json": {
+      "kind": "verifier-challenge",
+      "sha256": "d750cfa3f72e42ca777938f00f575626351627e18ff32b1a6558147144d3fdcb"
+    },
+    "nvidia-eat.json": {
+      "kind": "nvidia-detached-eat",
+      "sha256": "e2490afe27178995dbaf3c860af1563532a18f98843dc425d96e170ced1bbb82",
+      "bytes": 26244,
+      "overall_iat": 1792253294,
+      "overall_exp": 1792256894
+    },
+    "nvidia-challenge.json": {
+      "kind": "verifier-challenge",
+      "sha256": "25ad12d352a1916ae9b253ca0015076fe4d731569c28781c59bc98d422031e73"
+    },
+    "nvidia-jwks.json": {
+      "kind": "nvidia-nras-jwks-subset",
+      "sha256": "ef81cdd283b78cf58930ca28cd3df67d069475f2d634473c6c08ec93bd25a89f",
+      "kid": "nv-eat-kid-prod-20261017104820796-fe449d7e-4a31-4bdb-bff5-8bd36b97c205"
+    },
+    "modules-tdx-nvidia.json": {
+      "kind": "prem-module-discovery",
+      "sha256": "432db203a9fb8dd542caa85ee2a30691a2eff8be4bbb1bf77b2072a3de7a8852",
+      "content": "{\"cpu\":\"Tdx\",\"gpu\":\"Nvidia\"}"
+    },
+    "modules-tdx-cpu-only.json": {
+      "kind": "prem-module-discovery",
+      "sha256": "4f8b70034b83722a008393be6b009b4d2d551d8cffb1eec515ac51e5753fba19",
+      "content": "{\"cpu\":\"Tdx\",\"gpu\":null}"
+    },
+    "modules-502.txt": {
+      "kind": "prem-http-error-body",
+      "sha256": "bb2fb7b51f18478e3ccde6376dc39285b20472f0394e7034fd2e0bdf6a5716e2",
+      "bytes": 16
+    },
+    "http-cases.json": {
+      "kind": "synthetic-http-contract",
+      "sha256": "e00bc71afaf5ebe6125b0a9a0cb5ec11cd59b377d54af9ec732da85c183558cb"
+    }
+  }
+}

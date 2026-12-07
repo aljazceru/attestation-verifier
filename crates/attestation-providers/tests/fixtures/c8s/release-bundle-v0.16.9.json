@@ -1,0 +1,79 @@
+{
+  "allowlist": {
+    "path": "release/allowlist.json",
+    "sha256": "sha256:251eaf57d70dda5b2f6e292bf898cb339993a81a99381d195d45f580708da113"
+  },
+  "c8s": {
+    "release": "v0.80.10",
+    "sourceCommit": "cd68ff62791ffc792ecf45583151a278e7291512"
+  },
+  "chart": {
+    "archiveSha256": "sha256:ff3fcc6608e4ad5aecca9cc6026c0348d72e71fbb141bbc0ec62a90134723b7f",
+    "name": "confidential-inference",
+    "reference": "ghcr.io/confidential-dot-ai/confidential-inference/charts/confidential-inference:0.16.9",
+    "sha256": "sha256:b427dedbcf13b2aa511b38c4b744b750275f8d672684cb4b69dfb281c4cbe455",
+    "version": "0.1.0"
+  },
+  "imagePublication": {
+    "artifact": "image-publication-manifest.json",
+    "baseRef": "v0.16.5",
+    "baseRefCommit": "a1d05794207c96bfd9b45be0eb06b911bb8ae185",
+    "images": {
+      "ghcr.io/confidential-dot-ai/confidential-inference/sglang": "sha256:7b6dc8eea028b8f7948678e03046d36f0f2a69fa92e028cac613d61a63475b42"
+    },
+    "manifestSha256": "sha256:77e7c43993a1a4f4157342377dca96f315a712e87da35bf8565184b5a9728283",
+    "sourceCommit": "078d04d225d15e991c5be38715025aa02e302b6b"
+  },
+  "images": {
+    "gateway": "ghcr.io/confidential-dot-ai/confidential-inference/gateway@sha256:e687633d3691462866bbce4b8c44e640339e1946f953693d246b1e083dd19785",
+    "sglang": "ghcr.io/confidential-dot-ai/confidential-inference/sglang@sha256:7b6dc8eea028b8f7948678e03046d36f0f2a69fa92e028cac613d61a63475b42",
+    "sglangRouter": "ghcr.io/confidential-dot-ai/confidential-inference/sglang-router@sha256:d973f3c28228c891f4e3b8f52f3517511d04f00ea077ba183fcce4c1e014a17b",
+    "sglangWorker": "ghcr.io/confidential-dot-ai/confidential-inference/sglang@sha256:7b6dc8eea028b8f7948678e03046d36f0f2a69fa92e028cac613d61a63475b42",
+    "telemetryCollector": "docker.io/otel/opentelemetry-collector-contrib@sha256:7f22d2a6748110ffb6a59bc0df448bccbf501cdb667d610ede4c61d3863d5849"
+  },
+  "model": {
+    "byteManifestSha256": "eb73a3749d5c99994b018a6063068c2ca28871900415fc364fbbfe1b07300629",
+    "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "revision": "1bae0e1088993b9b82de08f59de5be5a34e42170"
+  },
+  "mrtd": "9309eaae9c151e766de0f97b1d1aaeb76b8c8c366080803943fb566521c8f0cf00a142d8b7b0683ed1d42c5a27198ba1",
+  "nodeImage": {
+    "manifestSha256": "sha256:722aecaf42c8838f4e5a8f7e88f39a1417573a328d6101233762095f9de8b8ec",
+    "reference": "ghcr.io/confidential-dot-ai/node-guest-base@sha256:4b400d258b55c94d292c7768ace29ee7c8d724d79670d1dbce83adf1fef6a500"
+  },
+  "profileValues": [
+    {
+      "asset": "profile-values-release-values.yaml",
+      "path": "release/values.yaml",
+      "sha256": "sha256:b2cf6d0bb527dcfaf85c6f7df67c42652a0cfaea6d348d4f1e84848fafb4fe89"
+    }
+  ],
+  "publicHostnames": [
+    "api.confidential.ai",
+    "candidate.api.confidential.ai"
+  ],
+  "release": {
+    "environment": "production",
+    "name": "v0.16.9"
+  },
+  "releaseTrust": {
+    "policyPath": "releases/trust/release-signing-policy.json",
+    "policySha256": "sha256:8fac498dce2d17c44f191498a352556950c71b9f252e28bb6dbe421462f08a98",
+    "signatureType": "sigstore-keyless"
+  },
+  "releaseValues": {
+    "path": "release/release-values.yaml",
+    "sha256": "sha256:04a74de02cdeb4cdd1e71ad671b0c2f7e161db32f67200b093c02ff9ee3d4b62"
+  },
+  "rtmr1": "9301c6e6b644e4dbc013c2bc8bceedd4158438a19ee0dc07b960c9b0bd9357c4b15a15957119397d3cb35c59744399d1",
+  "rtmr2": "ec87b28b559c36944c1cab451114370d33c05a5278b7e1ae03b0d9e667ca03cd9d10a6cbd4296ec50d222e3124f6c582",
+  "schema": "confidential.ai/release-manifest/v1",
+  "source": {
+    "commit": "28f4e591cd2a6bb473eb607e74fb2a0bf5191f71",
+    "repository": "https://github.com/confidential-dot-ai/confidential-inference"
+  },
+  "sourceLock": {
+    "path": "release/inputs/c8s-source-lock.json",
+    "sha256": "sha256:b79b7af3ee564f0c1e56a0e102c0f775c0bb118d34bb6b2d9e13d53159948d3c"
+  }
+}

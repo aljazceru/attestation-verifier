@@ -1,0 +1,9 @@
+# Build context of the root Dockerfile, which copies only Cargo.toml,
+# Cargo.lock and crates/. Nothing else in a checkout is needed to build.
+.git
+.target
+target
+sdk
+reference
+briefs
+*.md

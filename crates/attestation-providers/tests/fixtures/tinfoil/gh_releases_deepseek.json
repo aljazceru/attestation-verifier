@@ -1,0 +1,214 @@
+[
+ {
+  "tag_name": "v0.0.9+b300-throughput",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-10-24T00:13:55Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.8+b200",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-10-19T18:48:07Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.7+b200",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-10-18T21:35:30Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.6+b300",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-10-18T01:56:14Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.6+b200",
+  "draft": false,
+  "prerelease": true,
+  "published_at": "2026-10-18T21:10:30Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "b200-kernels-v4",
+  "draft": false,
+  "prerelease": true,
+  "published_at": "2026-10-18T21:29:39Z",
+  "assets": [
+   {
+    "name": "b200-normal-cc-kernels-r4.tar.gz"
+   }
+  ]
+ },
+ {
+  "tag_name": "b200-kernels-v3",
+  "draft": false,
+  "prerelease": true,
+  "published_at": "2026-10-18T21:00:58Z",
+  "assets": [
+   {
+    "name": "b200-normal-cc-kernels-r3.tar.gz"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.5+b300",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-10-16T22:37:31Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.5+b200",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-10-16T22:36:57Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "b200-kernels-v2",
+  "draft": false,
+  "prerelease": true,
+  "published_at": "2026-10-16T22:25:31Z",
+  "assets": [
+   {
+    "name": "b200-normal-cc-kernels-r2.tar.gz"
+   }
+  ]
+ },
+ {
+  "tag_name": "b200-kernels-v1",
+  "draft": false,
+  "prerelease": true,
+  "published_at": "2026-10-16T22:04:06Z",
+  "assets": [
+   {
+    "name": "b200-normal-cc-kernels-r1.tar.gz"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.4",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-10-15T22:19:04Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.3",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-09-11T19:57:59Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.2",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-09-11T17:04:20Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.1",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-09-11T06:56:02Z",
+  "assets": [
+   {
+    "name": "tinfoil-deployment.json"
+   },
+   {
+    "name": "tinfoil.hash"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.0.10-draft+b200",
+  "draft": true,
+  "prerelease": false,
+  "published_at": "2026-10-26T00:00:00Z",
+  "assets": [
+   {
+    "name": "tinfoil.hash"
+   },
+   {
+    "name": "tinfoil-deployment.json"
+   }
+  ]
+ }
+]

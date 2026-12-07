@@ -1,0 +1,91 @@
+[package]
+name = "attestation-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Provider evidence fetching and checking for the zero-trust TEE attestation verifier"
+
+[features]
+test-util = ["dep:rcgen"]
+
+[dependencies]
+attestation-core = { path = "../attestation-core" }
+# Async runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+futures-util = "0.3"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# serde_yaml is deprecated and depends on unmaintained unsafe-libyaml
+# (RUSTSEC-2024-0449). serde_norway is the maintained drop-in fork.
+serde_norway = "0.9.42"
+
+# Error handling
+thiserror = "2"
+
+# Logging
+log = "0.4"
+
+# TDX DCAP quote verification (independent implementation). Version 0.7.1
+# matches the SDK and attestation-core; `report` enables collateral fetching.
+dcap-qvl = { version = "0.7.1", default-features = false, features = ["std", "ring", "default-x509", "report"] }
+
+# AMD SEV-SNP verification
+sev = { version = "7.1", default-features = false, features = ["snp", "crypto_nossl"] }
+
+# NVIDIA NRAS JWT verification. `rust_crypto` selects jsonwebtoken's provider;
+# it used to arrive only through the removed oci-client (sigstore defaults),
+# and with neither provider feature every JWT verify panics at runtime.
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+
+# HTTP client. `stream` is for `Response::bytes_stream` in evidence.rs; it
+# used to arrive only through the removed sigstore-trust-root crate's reqwest.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
+
+# TLS certificate handling
+rustls = "0.23"
+x509-cert = "0.2"
+x509-parser = { version = "0.18", features = ["verify"] }
+webpki-roots = "0.26"
+
+# Crypto
+sha2 = "0.10"
+sha3 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+flate2 = "1"
+urlencoding = "2"
+k256 = { version = "0.13", features = ["ecdsa"] }
+ed25519-dalek = "2"
+
+# Digest trait
+digest = "0.10"
+
+# Timestamps
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+
+# CBOR decoding (AWS Nitro attestation documents)
+minicbor = { version = "0.25", features = ["std", "derive"] }
+
+# Crypto primitives (ECDSA P-384 verification for Nitro)
+ring = "0.17"
+
+# Sigstore bundle verification
+# Bundle verification only (`bundle::verify::Verifier::production`). The
+# default features add cosign, OCI registry, mock and cached clients and
+# native-tls (an OpenSSL build) that the verifier never uses.
+sigstore = { version = "0.14", default-features = false, features = ["verify", "sigstore-trust-root"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+ml-kem = "0.2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+# Synthetic certificates for the exported TLS test helpers.
+rcgen = { version = "0.13", optional = true }
+
+[dev-dependencies]
+# Synthetic X.509 chains + CRLs for deterministic endorsement tests.
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+x509-cert-v3 = { package = "x509-cert", version = "0.3", default-features = false, features = ["std"] }
