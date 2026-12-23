@@ -10,7 +10,7 @@
 use attestation_core::snp_coordinator as core_coordinator;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::future::Future;
@@ -506,10 +506,10 @@ impl TcbParts {
     pub(crate) fn from_sev(tcb: sev::firmware::host::TcbVersion) -> Self {
         Self {
             fmc: tcb.fmc,
-            bootloader: tcb.bootloader,
+            bootloader: crate::snp::svn(tcb.bootloader),
             tee: tcb.tee,
             snp: tcb.snp,
-            microcode: tcb.microcode,
+            microcode: crate::snp::svn(tcb.microcode),
         }
     }
 }
@@ -1078,7 +1078,7 @@ async fn verify_with_retry<T: PrivatemodeTransport>(
 
 fn new_nonce() -> [u8; SNP_NONCE_LEN] {
     let mut nonce = [0u8; SNP_NONCE_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut nonce);
     nonce
 }
 
@@ -1086,13 +1086,13 @@ fn new_nonce() -> [u8; SNP_NONCE_LEN] {
 /// rejects non-canonical ML-KEM encodings, so a real keypair is generated. The secret halves
 /// are dropped because no shared secret is established.
 fn generate_client_key() -> Vec<u8> {
-    use ml_kem::{EncodedSizeUser, KemCore};
-    let mut rng = rand::rngs::OsRng;
-    let (_dk, ek) = ml_kem::MlKem768::generate(&mut rng);
+    use ml_kem::{Kem, KeyExport};
+    let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
+    let (_dk, ek) = ml_kem::MlKem768::generate_keypair_from_rng(&mut rng);
     let x_secret = x25519_dalek::StaticSecret::random_from_rng(&mut rng);
     let x_public = x25519_dalek::PublicKey::from(&x_secret);
     let mut key = Vec::with_capacity(SECRET_CLIENT_KEY_LEN);
-    key.extend_from_slice(ek.as_bytes().as_slice());
+    key.extend_from_slice(ek.to_bytes().as_slice());
     key.extend_from_slice(x_public.as_bytes());
     key
 }
@@ -1103,7 +1103,7 @@ fn record_attest_body() -> bool {
         .unwrap_or(false)
 }
 
-/// The `?t=` cache-buster mirrors the SDK and avoids stale CDN edges during rotation.
+/// The `?t=` cache-buster avoids stale CDN edges during rotation.
 async fn fetch_manifest<T: PrivatemodeTransport>(
     transport: &T,
     record: bool,
@@ -1271,6 +1271,11 @@ async fn verify_with_material<T: PrivatemodeTransport>(
                     sev::certs::snp::builtin::turin::ARK,
                     sev::certs::snp::builtin::turin::ASK,
                 ),
+                sev::Generation::Venice => {
+                    return Err(VerifyError::SnpReport {
+                        reason: crate::snp::VENICE_UNSUPPORTED.to_string(),
+                    })
+                }
             }
         }
         _ => (

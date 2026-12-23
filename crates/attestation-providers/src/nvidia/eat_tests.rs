@@ -378,6 +378,42 @@ use super::*;
     }
 
     #[test]
+    fn explicit_null_mismatch_records_fail_and_empty_or_absent_pass() {
+        let keys = test_keys("test-kid");
+        let nonce = [7u8; GPU_NONCE_LEN];
+        for (value, should_fail) in [
+            (Some(Value::Null), true),
+            (Some(serde_json::json!([{"index": 1}])), true),
+            (Some(serde_json::json!([])), false),
+            (None, false),
+        ] {
+            let mut gpu_claims = good_gpu_claims(&nonce);
+            if let Some(value) = value {
+                gpu_claims["x-nvidia-mismatch-measurement-records"] = value;
+            }
+            let gpu_jwt = sign_jwt(&keys, "test-kid", &gpu_claims);
+            let digest = hex::encode(Sha256::digest(gpu_jwt.as_bytes()));
+            let overall = sign_jwt(
+                &keys,
+                "test-kid",
+                &claims(&[
+                    ("eat_nonce", Value::from(hex::encode(nonce))),
+                    ("x-nvidia-ver", Value::from("3.0")),
+                    ("x-nvidia-overall-att-result", Value::from(true)),
+                    ("submods", serde_json::json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
+                ]),
+            );
+            let eat = serde_json::json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
+            let result = appraise_detached_eat(&eat, &keys.jwks, &nonce).expect("appraised");
+            let failed = result
+                .gpus
+                .iter()
+                .any(|gpu| gpu.failures.iter().any(|f| f.contains("mismatched measurement records")));
+            assert_eq!(failed, should_fail);
+        }
+    }
+
+    #[test]
     fn rejects_debug_enabled_gpu() {
         let keys = test_keys("test-kid");
         let nonce = [7u8; GPU_NONCE_LEN];
@@ -641,12 +677,12 @@ fn detached_token_without_iss_is_a_gap_not_a_failure() {
 
     #[test]
     fn captured_nvidia_eat_passes_full_appraisal() {
-        let eat = include_str!("../../tests/fixtures/prem/nvidia-eat.json");
+        let eat = include_str!("../../tests/fixtures/prem/legacy/nvidia-eat.json");
         let jwks: Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/prem/nvidia-jwks.json"))
+            serde_json::from_str(include_str!("../../tests/fixtures/prem/legacy/nvidia-jwks.json"))
                 .expect("jwks json");
         let challenge: Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/prem/nvidia-challenge.json"))
+            serde_json::from_str(include_str!("../../tests/fixtures/prem/legacy/nvidia-challenge.json"))
                 .expect("challenge json");
         let nonce_hex = challenge["nonce"].as_str().expect("nonce hex");
         let nonce_vec = hex::decode(nonce_hex).expect("nonce bytes");
@@ -667,9 +703,9 @@ fn detached_token_without_iss_is_a_gap_not_a_failure() {
 
     #[test]
     fn captured_nvidia_eat_rejects_wrong_nonce() {
-        let eat = include_str!("../../tests/fixtures/prem/nvidia-eat.json");
+        let eat = include_str!("../../tests/fixtures/prem/legacy/nvidia-eat.json");
         let jwks: Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/prem/nvidia-jwks.json"))
+            serde_json::from_str(include_str!("../../tests/fixtures/prem/legacy/nvidia-jwks.json"))
                 .expect("jwks json");
         let wrong = [0xeeu8; GPU_NONCE_LEN];
         let result =

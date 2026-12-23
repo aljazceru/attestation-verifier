@@ -3,13 +3,13 @@
 
 use base64::Engine;
 use flate2::read::GzDecoder;
-use rand::RngCore;
+use rand::Rng;
 use serde::Deserialize;
-use sha2::Digest;
 use std::io::Read;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::chutes::{chutes_expected_report_data, ChutesE2eInstancesResponse};
 use crate::error::VerifyError;
 use crate::policy::Policy;
 
@@ -29,30 +29,6 @@ static REDPILL_ACI_VERIFICATION: OnceLock<
 
 static CHUTES_PUBLIC_LIST: OnceLock<Mutex<Option<Result<Vec<ChutesPublicChute>, String>>>> =
     OnceLock::new();
-
-#[derive(Debug, Deserialize)]
-pub struct ChutesE2eInstancesResponse {
-    pub instances: Vec<ChutesE2eInstance>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ChutesE2eInstance {
-    pub instance_id: String,
-    pub e2e_pubkey: String,
-}
-pub fn chutes_expected_report_data(nonce_hex: &str, e2e_pubkey: &str) -> String {
-    hex::encode(sha2::Sha256::digest(
-        format!("{nonce_hex}{e2e_pubkey}").as_bytes(),
-    ))
-}
-pub fn chutes_report_data_binds_key_and_nonce(
-    tdx: &crate::tdx::TdxVerificationResult,
-    nonce_hex: &str,
-    e2e_pubkey: &str,
-) -> bool {
-    let expected = chutes_expected_report_data(nonce_hex, e2e_pubkey);
-    tdx.report_data.len() >= expected.len() && tdx.report_data[..expected.len()] == expected
-}
 
 #[derive(Debug, serde::Serialize)]
 pub struct NanogptTinfoilResult {
@@ -224,6 +200,8 @@ struct ChutesEvidenceRelayItem {
     #[serde(default)]
     gpu_evidence: Vec<serde_json::Value>,
     instance_id: String,
+    #[serde(flatten)]
+    bound: crate::chutes::ChutesQuoteBoundEvidence,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -255,7 +233,7 @@ pub async fn verify(
         })?;
 
     let mut nonce = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     let nonce = hex::encode(nonce);
     let url = nanogpt_attestation_url(model, &nonce);
     let mut source_url = url.clone();
@@ -567,6 +545,8 @@ struct ChutesOwnNonceItem {
     intel_quote: Option<String>,
     #[serde(default)]
     gpu_evidence: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    bound: crate::chutes::ChutesQuoteBoundEvidence,
 }
 
 async fn verify_chutes_own_nonce_instances(
@@ -607,8 +587,7 @@ async fn verify_chutes_own_nonce_instances(
         .await
         .map_err(VerifyError::hardware_appraisal)?;
 
-    let own_nonce_binding =
-        chutes_report_data_binds_key_and_nonce(&tdx, &nonce_hex, &e2e_pubkey);
+    let own_nonce_binding = chosen.bound.binds(&tdx, &nonce_hex, &e2e_pubkey);
 
     let (gpu_appraisal, nvidia) = if chosen.gpu_evidence.is_empty() {
         (NanogptGpuAppraisal::NotAttempted, None)
@@ -691,6 +670,7 @@ async fn verify_dstack(
             )));
         }
     }
+    let gateway_report = crate::venice::is_gateway_quote(&raw);
     let dstack: DstackFormatResponse =
         serde_json::from_value(raw).map_err(|e| VerifyError::Decode {
             reason: format!(
@@ -700,6 +680,7 @@ async fn verify_dstack(
         })?;
 
     let ma = first_model_attestation(&dstack);
+    let quotes_gateway = gateway_report && dstack.intel_quote.is_some();
 
     let intel_quote = dstack
         .intel_quote
@@ -892,7 +873,11 @@ async fn verify_dstack(
         tls_fingerprint,
         tls_matches_attested_key: tls_matches,
         tls_endpoint,
+        snp: None,
+        dstack_report_data_bound: None,
+        dstack_host_data_bound: None,
         report_data_binds_signer: binds_signer,
+        channel_key_unproven: None,
         report_data_binds_nonce: binds_nonce,
         compose_images,
         compose_images_provenance: None,
@@ -915,6 +900,7 @@ async fn verify_dstack(
             .map(|verified| verified.workload_id.clone()),
         tinfoil_router: None,
         extra_incomplete_reasons: Vec::new(),
+        quotes_gateway,
         source_url: source_url.to_string(),
     })))
 }
@@ -1125,8 +1111,18 @@ async fn verify_chutes_evidence_relay(
         .take(CHUTES_EVIDENCE_MAX_ITEMS)
         .collect();
 
+    let quote_named_chute_id = items
+        .iter()
+        .find_map(|item| item.bound.workload.as_ref())
+        .map(|workload| workload.chute_id.clone());
     let chute = match chutes_public_list(client).await {
-        Ok(list) => match_chutes_chute(model, &list).cloned(),
+        Ok(list) => match_chutes_chute(model, &list)
+            .or_else(|| {
+                quote_named_chute_id
+                    .as_deref()
+                    .and_then(|id| list.iter().find(|chute| chute.chute_id == id))
+            })
+            .cloned(),
         Err(e) => {
             log::info!(
                 "[nanogpt] Chute resolution unavailable for {}: {}",
@@ -1136,11 +1132,15 @@ async fn verify_chutes_evidence_relay(
             None
         }
     };
+    let chute_id = chute
+        .as_ref()
+        .map(|chute| chute.chute_id.clone())
+        .or(quote_named_chute_id);
 
     // The relayed evidence omits the E2E keys that Chutes binds into report_data.
-    let pubkeys = match (chute.as_ref(), chutes_api_key) {
-        (Some(chute), Some(key)) if !key.is_empty() => {
-            chutes_e2e_pubkeys(client, &chute.chute_id, key).await
+    let pubkeys = match (chute_id.as_deref(), chutes_api_key) {
+        (Some(chute_id), Some(key)) if !key.is_empty() => {
+            chutes_e2e_pubkeys(client, chute_id, key).await
         }
         _ => None,
     };
@@ -1164,9 +1164,9 @@ async fn verify_chutes_evidence_relay(
         .await
         .map_err(VerifyError::hardware_appraisal)?;
 
-    let report_data_binds_nonce = e2e_pubkey.as_deref().map(|key| {
-        chutes_report_data_binds_key_and_nonce(&tdx, expected_nonce, key)
-    });
+    let report_data_binds_nonce = e2e_pubkey
+        .as_deref()
+        .map(|key| chosen.bound.binds(&tdx, expected_nonce, key));
     let (gpu_appraisal, nvidia) = match e2e_pubkey.as_deref() {
         Some(key) if !chosen.gpu_evidence.is_empty() => {
             let expected_report_data =
@@ -1199,7 +1199,7 @@ async fn verify_chutes_evidence_relay(
     Ok(NanogptChutesEvidenceResult {
         model: model.to_string(),
         chute_name: chute.as_ref().map(|chute| chute.name.clone()),
-        chute_id: chute.as_ref().map(|chute| chute.chute_id.clone()),
+        chute_id,
         instance_id: chosen.instance_id.clone(),
         evidence_count,
         processed_count: items.len(),
@@ -1262,7 +1262,7 @@ async fn verified_redpill_aci(policy: &Policy) -> Result<crate::aci::EndpointVer
     }
 
     let mut nonce = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     let nonce = hex::encode(nonce);
     let url = format!("https://{REDPILL_ACI_DOMAIN}/v1/aci/attestation?nonce={nonce}");
     let verified = crate::aci::verify_endpoint(
@@ -1497,21 +1497,12 @@ mod tests {
             report_data: hex::encode(&report_data[..64.min(report_data.len())]),
             ..Default::default()
         };
-        assert!(chutes_report_data_binds_key_and_nonce(
-            &tdx, nonce, pubkey
-        ));
-        assert!(!chutes_report_data_binds_key_and_nonce(
-            &tdx,
-            &"11".repeat(32),
-            pubkey
-        ));
+        let legacy = crate::chutes::ChutesQuoteBoundEvidence::default();
+        assert!(legacy.binds(&tdx, nonce, pubkey));
+        assert!(!legacy.binds(&tdx, &"11".repeat(32), pubkey));
         let verifier_nonce = "aa35219bfa02f1a4c3a19b09b366a805990a11d5a0dc832a61aabb29124be52e";
         assert_ne!(nonce, verifier_nonce);
-        assert!(!chutes_report_data_binds_key_and_nonce(
-            &tdx,
-            verifier_nonce,
-            pubkey
-        ));
+        assert!(!legacy.binds(&tdx, verifier_nonce, pubkey));
     }
 
     #[test]
@@ -1679,19 +1670,16 @@ mod tests {
             ..Default::default()
         };
 
+        let legacy = crate::chutes::ChutesQuoteBoundEvidence::default();
         assert!(
-            chutes_report_data_binds_key_and_nonce(&tdx, nonce, pubkey),
+            legacy.binds(&tdx, nonce, pubkey),
             "real sample must satisfy the Chutes binding formula"
         );
         assert!(
-            !chutes_report_data_binds_key_and_nonce(&tdx, &"00".repeat(32), pubkey),
+            !legacy.binds(&tdx, &"00".repeat(32), pubkey),
             "a different nonce must not bind"
         );
-        assert!(!chutes_report_data_binds_key_and_nonce(
-            &tdx,
-            nonce,
-            "not-the-pubkey"
-        ));
+        assert!(!legacy.binds(&tdx, nonce, "not-the-pubkey"));
     }
 
     #[test]

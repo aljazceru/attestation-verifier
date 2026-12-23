@@ -184,7 +184,7 @@ fn synthetic_chain(spl: [u8; 4], chip_id: &[u8; 64]) -> SyntheticChain {
     let ark_der = resign_as_rsa_pss_sha384(ark.der().as_ref(), &ark_key.ring);
     // The re-signed DER keeps the TBS of `ark`, so `ark` is still the right rcgen issuer.
     let ask = ca_params("AMD ASK test", 2)
-        .signed_by(&ask_key.rcgen, &ark, &ark_key.rcgen)
+        .signed_by(&ask_key.rcgen, &rcgen::Issuer::from_ca_cert_der(ark.der(), &ark_key.rcgen).unwrap())
         .unwrap();
     let ask_der = resign_as_rsa_pss_sha384(ask.der().as_ref(), &ark_key.ring);
 
@@ -197,7 +197,7 @@ fn synthetic_chain(spl: [u8; 4], chip_id: &[u8; 64]) -> SyntheticChain {
     )
     .expect("P-384 test key must parse");
     let vcek = leaf_params("AMD VCEK test", 3, chip_id, spl)
-        .signed_by(&vcek_key, &ask, &ask_key.rcgen)
+        .signed_by(&vcek_key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &ask_key.rcgen).unwrap())
         .unwrap();
     let vcek_der = resign_as_rsa_pss_sha384(vcek.der().as_ref(), &ask_key.ring);
 
@@ -240,7 +240,7 @@ fn synthetic_crl(
         revoked_certs,
         key_identifier_method: rcgen::KeyIdMethod::Sha256,
     }
-    .signed_by(issuer, &issuer_key.rcgen)
+    .signed_by(&rcgen::Issuer::from_ca_cert_der(issuer.der(), &issuer_key.rcgen).unwrap())
     .unwrap();
     resign_as_rsa_pss_sha384(crl.der().as_ref(), &issuer_key.ring)
 }

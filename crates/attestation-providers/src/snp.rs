@@ -13,12 +13,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{RejectedEvidence, VerifyError};
-use crate::policy::{SnpPolicy, SnpVariantTcb};
+use crate::policy::{SnpPolicy, SnpVariantTcb, POLICY_VERSION};
 
 const SNP_REPORT_SIZE: usize = 1184;
 const AMD_KDS_MAX_ATTEMPTS: usize = 4;
 const AMD_KDS_MIN_INTERVAL_MS: u64 = 1_500;
 const AMD_KDS_MAX_RETRY_DELAY_SECS: u64 = 120;
+
+/// sev 9 ships no Venice ARK/ASK, and a Venice TCB carries no bootloader or microcode SVN.
+pub(crate) const VENICE_UNSUPPORTED: &str =
+    "AMD Venice reports are not supported by this verifier (no built-in Venice ARK/ASK)";
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VcekCacheKey {
@@ -66,6 +70,9 @@ pub struct SnpVerificationResult {
     pub platform_endorsement_policy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform_endorsement_tag: Option<String>,
+    /// Set only when the TCB was credited on Tinfoil's signed `minimum_tcb` rather than an AMD-published minimum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcb_endorsed_minimum: Option<String>,
     pub debug_allowed: bool,
     pub vcek_fingerprint: String,
     pub tcb_not_proven_reason: Option<String>,
@@ -73,6 +80,376 @@ pub struct SnpVerificationResult {
     pub tcb_out_of_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_rejection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amd_baseline: Option<AmdBaseline>,
+}
+
+/// Informational comparison with AMD's latest published values; never changes a gate, status or trust tier.
+/// AMD publishes no current bootloader/tee/fmc value (AMD-SB-3034's Turin values were withdrawn 2026-09-24).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AmdBaseline {
+    pub verdict: AmdBaselineVerdict,
+    pub generation: String,
+    /// `None` for a report without CPUID or an unlisted variant.
+    pub variant: Option<String>,
+    pub summary: String,
+    pub reference_note: String,
+    pub tcbs: AmdBaselineTcbs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AmdBaselineVerdict {
+    Behind,
+    Current,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AmdBaselineTcbs {
+    pub current: Vec<AmdBaselineComponent>,
+    pub reported: Vec<AmdBaselineComponent>,
+    pub committed: Vec<AmdBaselineComponent>,
+    pub launch: Vec<AmdBaselineComponent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AmdBaselineComponent {
+    pub component: AmdBaselineComponentKind,
+    pub actual: u8,
+    /// Highest AMD-published value; `None` when AMD publishes none.
+    pub reference: Option<u8>,
+    /// The newest bulletin that publishes `reference`.
+    pub source: Option<String>,
+    pub verdict: AmdBaselineComponentVerdict,
+    pub unmet_bulletins: Vec<AmdBaselineUnmet>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AmdBaselineComponentKind {
+    Bootloader,
+    Tee,
+    Snp,
+    Microcode,
+    /// Turin reports only; omitted, never zeroed, elsewhere.
+    Fmc,
+}
+
+impl AmdBaselineComponentKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bootloader => "bl",
+            Self::Tee => "tee",
+            Self::Snp => "snp",
+            Self::Microcode => "microcode",
+            Self::Fmc => "fmc",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AmdBaselineComponentVerdict {
+    AtOrAbove,
+    Below,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AmdBaselineUnmet {
+    pub bulletin: String,
+    pub value: u8,
+}
+
+struct AmdReference {
+    bulletin: String,
+    value: u8,
+}
+
+/// "AMD-SB-3038" → 3038; 0 when the id carries no number.
+fn bulletin_number(bulletin: &str) -> u64 {
+    bulletin
+        .rsplit_once('-')
+        .and_then(|(_, number)| number.parse().ok())
+        .unwrap_or(0)
+}
+
+fn appraise_amd_component(
+    component: AmdBaselineComponentKind,
+    actual: u8,
+    references: &[AmdReference],
+) -> AmdBaselineComponent {
+    let Some(latest) = references.iter().map(|reference| reference.value).max() else {
+        return AmdBaselineComponent {
+            component,
+            actual,
+            reference: None,
+            source: None,
+            verdict: AmdBaselineComponentVerdict::Unknown,
+            unmet_bulletins: Vec::new(),
+        };
+    };
+    let source = references
+        .iter()
+        .filter(|reference| reference.value == latest)
+        .max_by_key(|reference| bulletin_number(&reference.bulletin))
+        .map(|reference| reference.bulletin.clone());
+    let mut unmet_bulletins: Vec<AmdBaselineUnmet> = references
+        .iter()
+        .filter(|reference| reference.value > actual)
+        .map(|reference| AmdBaselineUnmet {
+            bulletin: reference.bulletin.clone(),
+            value: reference.value,
+        })
+        .collect();
+    unmet_bulletins.sort_by(|a, b| {
+        b.value
+            .cmp(&a.value)
+            .then_with(|| a.bulletin.cmp(&b.bulletin))
+    });
+    AmdBaselineComponent {
+        component,
+        actual,
+        reference: Some(latest),
+        source,
+        verdict: if actual >= latest {
+            AmdBaselineComponentVerdict::AtOrAbove
+        } else {
+            AmdBaselineComponentVerdict::Below
+        },
+        unmet_bulletins,
+    }
+}
+
+fn amd_baseline_components(
+    tcb: &sev::firmware::host::TcbVersion,
+    snp_references: &[AmdReference],
+    microcode_references: &[AmdReference],
+) -> Vec<AmdBaselineComponent> {
+    let mut components = vec![
+        appraise_amd_component(AmdBaselineComponentKind::Bootloader, svn(tcb.bootloader), &[]),
+        appraise_amd_component(AmdBaselineComponentKind::Tee, tcb.tee, &[]),
+        appraise_amd_component(AmdBaselineComponentKind::Snp, tcb.snp, snp_references),
+        appraise_amd_component(
+            AmdBaselineComponentKind::Microcode,
+            svn(tcb.microcode),
+            microcode_references,
+        ),
+    ];
+    if let Some(fmc) = tcb.fmc {
+        components.push(appraise_amd_component(AmdBaselineComponentKind::Fmc, fmc, &[]));
+    }
+    components
+}
+
+/// Enforced minimums (variant table, Turin microcode floor) are reused as references, not duplicated.
+fn amd_references(
+    report: &AttestationReport,
+    policy: &SnpPolicy,
+    generation: Generation,
+) -> (Vec<AmdReference>, Vec<AmdReference>, Option<String>) {
+    let mut snp = policy
+        .published_snp_levels
+        .iter()
+        .filter(|level| level.generation == generation_name(generation))
+        .map(|level| AmdReference {
+            bulletin: level.bulletin.clone(),
+            value: level.snp,
+        })
+        .collect::<Vec<_>>();
+    let mut microcode = Vec::new();
+    let mut variant = None;
+    match generation {
+        Generation::Milan | Generation::Genoa => {
+            if let (Some(family), Some(model), Some(stepping)) =
+                (report.cpuid_fam_id, report.cpuid_mod_id, report.cpuid_step)
+            {
+                if let Some(entry) = policy.variant_for(family, model, stepping) {
+                    variant = Some(entry.variant.clone());
+                    for minimum in &entry.minimums {
+                        if let Some(value) = minimum.snp {
+                            snp.push(AmdReference {
+                                bulletin: minimum.bulletin.clone(),
+                                value,
+                            });
+                        }
+                        if let Some(value) = minimum.microcode {
+                            microcode.push(AmdReference {
+                                bulletin: minimum.bulletin.clone(),
+                                value,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Generation::Turin => {
+            if let Some((minimum, name)) = turin_microcode_minimum(report, policy) {
+                variant = Some(name.to_string());
+                microcode.push(AmdReference {
+                    bulletin: "AMD-SB-3027".to_string(),
+                    value: minimum,
+                });
+            }
+        }
+        // Refused before any TCB is appraised; no references.
+        Generation::Venice => {}
+    }
+    (snp, microcode, variant)
+}
+
+fn amd_reference_note(policy: &SnpPolicy) -> String {
+    let mut numbers = vec![bulletin_number("AMD-SB-3027")];
+    for entry in &policy.variants {
+        for minimum in &entry.minimums {
+            numbers.push(bulletin_number(&minimum.bulletin));
+        }
+    }
+    for level in &policy.published_snp_levels {
+        numbers.push(bulletin_number(&level.bulletin));
+    }
+    numbers.sort_unstable();
+    numbers.dedup();
+    let listed = numbers
+        .iter()
+        .map(|number| number.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "AMD-published TCB values tracked by policy {POLICY_VERSION} (SB-{listed}); \
+         AMD publishes none for bootloader/tee/fmc. This is not a CVE mapping."
+    )
+}
+
+/// sev 9 leaves these `None` only on Venice, which is refused; 0 keeps any minimum check fail-closed.
+pub(crate) fn svn(value: Option<u8>) -> u8 {
+    value.unwrap_or(0)
+}
+
+fn generation_name(generation: Generation) -> &'static str {
+    match generation {
+        Generation::Milan => "Milan",
+        Generation::Genoa => "Genoa",
+        Generation::Turin => "Turin",
+        Generation::Venice => "Venice",
+    }
+}
+
+fn amd_baseline(
+    report: &AttestationReport,
+    policy: &SnpPolicy,
+    generation: Generation,
+) -> AmdBaseline {
+    let (snp_references, microcode_references, variant) =
+        amd_references(report, policy, generation);
+    let tcbs = AmdBaselineTcbs {
+        current: amd_baseline_components(
+            &report.current_tcb,
+            &snp_references,
+            &microcode_references,
+        ),
+        reported: amd_baseline_components(
+            &report.reported_tcb,
+            &snp_references,
+            &microcode_references,
+        ),
+        committed: amd_baseline_components(
+            &report.committed_tcb,
+            &snp_references,
+            &microcode_references,
+        ),
+        launch: amd_baseline_components(
+            &report.launch_tcb,
+            &snp_references,
+            &microcode_references,
+        ),
+    };
+    // Spans all four sets: a current TCB at the latest level must not hide another set behind it.
+    let sets = [
+        ("current", &tcbs.current),
+        ("reported", &tcbs.reported),
+        ("committed", &tcbs.committed),
+        ("launch", &tcbs.launch),
+    ];
+    let is_below = |component: &AmdBaselineComponent| {
+        component.verdict == AmdBaselineComponentVerdict::Below
+    };
+    let current = &tcbs.current;
+    let verdict = if sets.iter().any(|(_, set)| set.iter().any(is_below)) {
+        AmdBaselineVerdict::Behind
+    } else if sets
+        .iter()
+        .any(|(_, set)| set.iter().any(|component| component.reference.is_some()))
+    {
+        AmdBaselineVerdict::Current
+    } else {
+        AmdBaselineVerdict::Unknown
+    };
+    let summary = match verdict {
+        AmdBaselineVerdict::Behind => {
+            let describe = |component: &AmdBaselineComponent| {
+                format!(
+                    "{} {} < {} ({})",
+                    component.component.label(),
+                    component.actual,
+                    component.reference.unwrap_or_default(),
+                    component.source.as_deref().unwrap_or_default()
+                )
+            };
+            // Other sets are named only where they add a shortfall the earlier sets did not.
+            let mut parts: Vec<String> = Vec::new();
+            let mut named: Vec<String> = Vec::new();
+            for (label, set) in sets {
+                let behind = set
+                    .iter()
+                    .filter(|component| is_below(component))
+                    .map(describe)
+                    .collect::<Vec<_>>();
+                let fresh = behind
+                    .iter()
+                    .filter(|text| !named.contains(text))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                named.extend(behind);
+                if fresh.is_empty() {
+                    continue;
+                }
+                let joined = fresh.join(", ");
+                parts.push(if label == "current" {
+                    joined
+                } else {
+                    format!("{label} TCB {joined}")
+                });
+            }
+            format!("behind AMD latest: {}", parts.join("; "))
+        }
+        AmdBaselineVerdict::Current => {
+            let unpublished = current
+                .iter()
+                .filter(|component| component.reference.is_none())
+                .map(|component| component.component.label())
+                .collect::<Vec<_>>()
+                .join("/");
+            if unpublished.is_empty() {
+                "at or above AMD latest for every published component".to_string()
+            } else {
+                format!(
+                    "at or above AMD latest for every published component \
+                     ({unpublished}: AMD publishes no value)"
+                )
+            }
+        }
+        AmdBaselineVerdict::Unknown => "no AMD-published reference for this CPU".to_string(),
+    };
+    AmdBaseline {
+        verdict,
+        generation: generation_name(generation).to_string(),
+        variant,
+        summary,
+        reference_note: amd_reference_note(policy),
+        tcbs,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,9 +458,35 @@ pub struct VerifiedPlatformEndorsements {
     pub tag: String,
     machines: HashMap<String, String>,
     policies: HashMap<String, EndorsedPlatformInfo>,
+    /// Only policies whose minimums parsed cleanly; a policy without an entry earns no TCB credit.
+    minimum_tcbs: HashMap<String, EndorsedMinimums>,
 }
 
-pub use attestation_core::snp::EndorsedPlatformInfo;
+/// Components of `tcb` below `minimum`. A minimum component the report lacks counts as below.
+fn endorsed_tcb_unmet(
+    minimum: &EndorsedTcb,
+    tcb: &sev::firmware::host::TcbVersion,
+) -> Vec<String> {
+    [
+        ("fmc", tcb.fmc, minimum.fmc_spl),
+        ("bl", tcb.bootloader, Some(minimum.bl_spl)),
+        ("tee", Some(tcb.tee), Some(minimum.tee_spl)),
+        ("snp", Some(tcb.snp), Some(minimum.snp_spl)),
+        ("ucode", tcb.microcode, Some(minimum.ucode_spl)),
+    ]
+    .into_iter()
+    .filter_map(|(name, reported, minimum)| {
+        let minimum = minimum?;
+        match reported {
+            Some(reported) if reported >= minimum => None,
+            Some(reported) => Some(format!("{name}={reported} < {minimum}")),
+            None => Some(format!("{name} absent < {minimum}")),
+        }
+    })
+    .collect()
+}
+
+pub use attestation_core::snp::{EndorsedMinimums, EndorsedPlatformInfo, EndorsedTcb};
 
 impl VerifiedPlatformEndorsements {
     /// The caller must already have verified the predicate's signature.
@@ -102,7 +505,12 @@ impl VerifiedPlatformEndorsements {
             tag: parsed.tag,
             machines: parsed.machines.into_iter().collect(),
             policies: parsed.policies.into_iter().collect(),
+            minimum_tcbs: parsed.minimum_tcbs.into_iter().collect(),
         })
+    }
+
+    pub fn minimum_tcb(&self, policy_name: &str) -> Option<&EndorsedMinimums> {
+        self.minimum_tcbs.get(policy_name)
     }
 
     pub fn machine_count(&self) -> usize {
@@ -182,12 +590,18 @@ pub async fn verify_snp_report(
         Generation::Milan => "Milan",
         Generation::Genoa => "Genoa",
         Generation::Turin => "Turin",
+        Generation::Venice => "Venice",
     };
 
     let (ark_pem, ask_pem): (&[u8], &[u8]) = match generation {
         Generation::Milan => (builtin::milan::ARK, builtin::milan::ASK),
         Generation::Genoa => (builtin::genoa::ARK, builtin::genoa::ASK),
         Generation::Turin => (builtin::turin::ARK, builtin::turin::ASK),
+        Generation::Venice => {
+            return Err(VerifyError::SnpReport {
+                reason: VENICE_UNSUPPORTED.to_string(),
+            })
+        }
     };
     let ca_chain = CaChain::from_pem(ark_pem, ask_pem).map_err(|e| VerifyError::SnpReport {
         reason: format!("Invalid AMD CA chain: {}", e),
@@ -254,11 +668,14 @@ pub async fn verify_snp_report(
         platform_tsme: report.plat_info.tsme_enabled(),
         platform_endorsement_policy: None,
         platform_endorsement_tag: None,
+        tcb_endorsed_minimum: None,
         debug_allowed: report.policy.debug_allowed(),
         vcek_fingerprint: hex::encode(sha2::Sha256::digest(&vcek_der)),
         tcb_not_proven_reason: None,
         tcb_out_of_date: None,
         policy_rejection: None,
+        // Computed before check_snp_policy so rejected evidence carries it too.
+        amd_baseline: Some(amd_baseline(&report, policy, generation)),
     };
     match check_snp_policy(&report, policy, Some(generation), endorsement.clone()) {
         Ok(appraisal) => {
@@ -268,6 +685,7 @@ pub async fn verify_snp_report(
                     result.platform_endorsement_tag = Some(endorsements.tag.clone());
                 }
             }
+            result.tcb_endorsed_minimum = appraisal.endorsed_minimum;
             result.tcb_not_proven_reason = appraisal.not_proven;
             result.tcb_out_of_date = appraisal.out_of_date;
             Ok(result)
@@ -811,20 +1229,20 @@ fn vcek_kds_url(product_name: &str, report: &AttestationReport, key: &VcekCacheK
             product_name,
             chip_id,
             key.fmc.unwrap_or(0),
-            report.reported_tcb.bootloader,
+            svn(report.reported_tcb.bootloader),
             report.reported_tcb.tee,
             report.reported_tcb.snp,
-            report.reported_tcb.microcode
+            svn(report.reported_tcb.microcode)
         );
     }
     format!(
         "https://kdsintf.amd.com/vcek/v1/{}/{}?blSPL={}&teeSPL={}&snpSPL={}&ucodeSPL={}",
         product_name,
         key.chip_id,
-        report.reported_tcb.bootloader,
+        svn(report.reported_tcb.bootloader),
         report.reported_tcb.tee,
         report.reported_tcb.snp,
-        report.reported_tcb.microcode
+        svn(report.reported_tcb.microcode)
     )
 }
 
@@ -841,10 +1259,10 @@ fn vcek_cache_key(product_name: &str, report: &AttestationReport) -> VcekCacheKe
         } else {
             None
         },
-        bootloader: report.reported_tcb.bootloader,
+        bootloader: svn(report.reported_tcb.bootloader),
         tee: report.reported_tcb.tee,
         snp: report.reported_tcb.snp,
-        microcode: report.reported_tcb.microcode,
+        microcode: svn(report.reported_tcb.microcode),
     }
 }
 
@@ -950,6 +1368,7 @@ fn turin_tcb_not_proven_reason(report: &AttestationReport, microcode_unknown: bo
 pub(crate) struct SnpTcbAppraisal {
     pub not_proven: Option<String>,
     pub out_of_date: Option<String>,
+    pub endorsed_minimum: Option<String>,
     pub endorsed_policy: Option<String>,
 }
 
@@ -961,25 +1380,27 @@ fn check_turin_tcb(report: &AttestationReport, policy: &SnpPolicy) -> SnpTcbAppr
                 ("Reported", report.reported_tcb),
             ]
             .into_iter()
-            .find(|(_, tcb)| tcb.microcode < minimum)
+            .find(|(_, tcb)| svn(tcb.microcode) < minimum)
             .map(|(label, tcb)| {
                 format!(
                     "{label} TCB below minimum: bl={} tee={} snp={} ucode={} \
                      ({variant} microcode minimum {minimum:#04x} per AMD-SB-3027, \
                      rated Low by AMD)",
-                    tcb.bootloader, tcb.tee, tcb.snp, tcb.microcode,
+                    svn(tcb.bootloader), tcb.tee, tcb.snp, svn(tcb.microcode),
                 )
             });
             SnpTcbAppraisal {
                 not_proven: Some(turin_tcb_not_proven_reason(report, false)),
                 out_of_date,
                 endorsed_policy: None,
+                endorsed_minimum: None,
             }
         }
         None => SnpTcbAppraisal {
             not_proven: Some(turin_tcb_not_proven_reason(report, true)),
             out_of_date: None,
             endorsed_policy: None,
+            endorsed_minimum: None,
         },
     }
 }
@@ -993,7 +1414,7 @@ fn unmet_bulletins(tcb: &sev::firmware::host::TcbVersion, entry: &SnpVariantTcb)
             if minimum.snp.is_some_and(|floor| tcb.snp < floor) {
                 gaps.push(format!("snp >= {:#04x}", minimum.snp.unwrap_or_default()));
             }
-            if minimum.microcode.is_some_and(|floor| tcb.microcode < floor) {
+            if minimum.microcode.is_some_and(|floor| svn(tcb.microcode) < floor) {
                 gaps.push(format!(
                     "microcode >= {:#04x}",
                     minimum.microcode.unwrap_or_default()
@@ -1032,6 +1453,7 @@ fn check_variant_tcb(report: &AttestationReport, policy: &SnpPolicy) -> SnpTcbAp
             )),
             out_of_date: None,
             endorsed_policy: None,
+            endorsed_minimum: None,
         };
     };
     let out_of_date = [
@@ -1049,8 +1471,8 @@ fn check_variant_tcb(report: &AttestationReport, policy: &SnpPolicy) -> SnpTcbAp
                 entry.variant,
                 unmet.join(", "),
                 tcb.snp,
-                tcb.microcode,
-                tcb.bootloader,
+                svn(tcb.microcode),
+                svn(tcb.bootloader),
                 tcb.tee,
             )
         })
@@ -1059,6 +1481,58 @@ fn check_variant_tcb(report: &AttestationReport, policy: &SnpPolicy) -> SnpTcbAp
         not_proven: None,
         out_of_date,
         endorsed_policy: None,
+        endorsed_minimum: None,
+    }
+}
+
+/// Never relaxes or replaces an AMD rule: applies only where every enforced AMD minimum already passed.
+/// Mirroring go-sev-guest's `MinimumTCB`/`MinimumLaunchTCB`, the current, reported and committed TCB
+/// are held to `minimum_tcb` and the launch TCB to `minimum_launch_tcb`.
+fn apply_endorsed_minimum_tcb(
+    appraisal: &mut SnpTcbAppraisal,
+    report: &AttestationReport,
+    minimums: &EndorsedMinimums,
+    policy_name: &str,
+    tag: &str,
+) {
+    if appraisal.not_proven.is_none() || appraisal.out_of_date.is_some() {
+        return;
+    }
+    if minimums.tcb.fmc_spl.is_none()
+        || minimums.launch_tcb.is_some_and(|launch| launch.fmc_spl.is_none())
+    {
+        return;
+    }
+    let below = [
+        ("current", report.current_tcb, Some(minimums.tcb)),
+        ("reported", report.reported_tcb, Some(minimums.tcb)),
+        ("committed", report.committed_tcb, Some(minimums.tcb)),
+        ("launch", report.launch_tcb, minimums.launch_tcb),
+    ]
+    .into_iter()
+    .find_map(|(label, tcb, minimum)| {
+        let unmet = endorsed_tcb_unmet(&minimum?, &tcb);
+        (!unmet.is_empty()).then(|| format!("{label} TCB {}", unmet.join(", ")))
+    });
+    let minimum = minimums.tcb;
+    let basis = format!(
+        "Tinfoil-endorsed minimum (provider-endorsed, not AMD-published) of signed platform \
+         policy \"{policy_name}\" ({tag}): fmc>={} bl>={} tee>={} snp>={} ucode>={}",
+        minimum.fmc_spl.unwrap_or_default(),
+        minimum.bl_spl,
+        minimum.tee_spl,
+        minimum.snp_spl,
+        minimum.ucode_spl,
+    );
+    match below {
+        // One reason, no ';': callers join reasons with "; ".
+        Some(below) => {
+            appraisal.out_of_date = Some(format!("Platform TCB is below the {basis} ({below})"));
+        }
+        None => {
+            appraisal.not_proven = None;
+            appraisal.endorsed_minimum = Some(basis);
+        }
     }
 }
 
@@ -1094,6 +1568,11 @@ pub(crate) fn check_snp_policy(
     let mut appraisal = match generation {
         Some(Generation::Milan) | Some(Generation::Genoa) => check_variant_tcb(report, policy),
         Some(Generation::Turin) => check_turin_tcb(report, policy),
+        Some(Generation::Venice) => {
+            return Err(VerifyError::SnpReport {
+                reason: VENICE_UNSUPPORTED.to_string(),
+            })
+        }
         None => SnpTcbAppraisal {
             not_proven: Some(
                 "SNP report does not identify its AMD CPU generation; \
@@ -1102,6 +1581,7 @@ pub(crate) fn check_snp_policy(
             ),
             out_of_date: None,
             endorsed_policy: None,
+            endorsed_minimum: None,
         },
     };
 
@@ -1135,6 +1615,18 @@ pub(crate) fn check_snp_policy(
                     });
                 }
                 appraisal.endorsed_policy = Some(policy_name.to_string());
+                // The platform matched its signed policy, so that policy's minimum_tcb may fill the Turin TCB gap.
+                if matches!(generation, Some(Generation::Turin)) {
+                    if let Some(minimums) = endorsements.minimum_tcb(policy_name) {
+                        apply_endorsed_minimum_tcb(
+                            &mut appraisal,
+                            report,
+                            minimums,
+                            policy_name,
+                            &endorsements.tag,
+                        );
+                    }
+                }
             } else if policy.require_tsme && !report.plat_info.tsme_enabled() {
                 return Err(VerifyError::Policy {
                     reason: "Platform TSME disabled".to_string(),
@@ -1239,6 +1731,21 @@ mod tests {
         let policy = SnpPolicy::default();
 
         assert!(smt_policy_satisfied(false, false, &policy));
+    }
+
+    #[test]
+    fn venice_generation_is_refused_rather_than_left_unproven() {
+        let err = check_snp_policy(
+            &turin_report(),
+            &turin_policy(),
+            Some(Generation::Venice),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect_err("Venice cannot be authenticated or appraised: refused");
+        assert!(
+            matches!(&err, VerifyError::SnpReport { reason } if reason == VENICE_UNSUPPORTED),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1369,8 +1876,12 @@ mod tests {
         assert_eq!(parse_retry_after_seconds("7"), Some(Duration::from_secs(7)));
     }
 
+
     fn turin_policy() -> SnpPolicy {
-        SnpPolicy::default()
+        SnpPolicy {
+            require_tsme: true,
+            ..SnpPolicy::default()
+        }
     }
 
     fn turin_report_with_tsme_on() -> AttestationReport {
@@ -1420,6 +1931,7 @@ mod tests {
                 policy_name.to_string(),
             )]),
             policies: HashMap::from([(policy_name.to_string(), platform_info)]),
+            minimum_tcbs: HashMap::new(),
         }
     }
 
@@ -1541,6 +2053,545 @@ mod tests {
             },
         )
         .expect("TSME on passes regardless of the endorsement artifact");
+    }
+
+
+    fn recorded_predicate() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/snp/platform-endorsements-predicate.json"
+        ))
+        .expect("recorded predicate fixture must parse")
+    }
+
+    fn endorsements_listing(
+        predicate: &serde_json::Value,
+        report: &AttestationReport,
+        policy_name: &str,
+    ) -> PlatformEndorsement {
+        let mut endorsements =
+            VerifiedPlatformEndorsements::from_signed_predicate(predicate, "platform-v0.1.15")
+                .expect("predicate must deserialize");
+        endorsements
+            .machines
+            .insert(hex::encode(report.chip_id), policy_name.to_string());
+        PlatformEndorsement::Verified(Arc::new(endorsements))
+    }
+
+    fn appraise_turin(
+        report: &AttestationReport,
+        predicate: &serde_json::Value,
+    ) -> SnpTcbAppraisal {
+        check_snp_policy(
+            report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            endorsements_listing(predicate, report, "amd-turin-prod"),
+        )
+        .expect("a report matching its endorsed platform policy is not rejected")
+    }
+
+    #[test]
+    fn turin_tcb_at_or_above_endorsed_minimum_is_credited_with_endorsed_basis() {
+        let predicate = recorded_predicate();
+        let mut at_minimum = turin_report();
+        for tcb in [
+            &mut at_minimum.current_tcb,
+            &mut at_minimum.reported_tcb,
+            &mut at_minimum.committed_tcb,
+            &mut at_minimum.launch_tcb,
+        ] {
+            *tcb = sev::firmware::host::TcbVersion {
+                fmc: Some(1),
+                bootloader: Some(1),
+                tee: 1,
+                snp: 4,
+                microcode: Some(82),
+            };
+        }
+        for report in [turin_report(), at_minimum] {
+            let appraisal = appraise_turin(&report, &predicate);
+            assert_eq!(appraisal.not_proven, None);
+            assert_eq!(appraisal.out_of_date, None);
+            let basis = appraisal.endorsed_minimum.expect("credited on the endorsed minimum");
+            assert!(basis.contains("Tinfoil-endorsed minimum"), "{basis}");
+            assert!(basis.contains("not AMD-published"), "{basis}");
+            assert!(basis.contains("amd-turin-prod"), "{basis}");
+            assert!(basis.contains("platform-v0.1.15"), "{basis}");
+        }
+    }
+
+    #[test]
+    fn turin_tcb_component_below_endorsed_minimum_is_not_credited() {
+        let predicate = recorded_predicate();
+        type Lower = fn(&mut sev::firmware::host::TcbVersion);
+        let lowerings: [(&str, Lower); 6] = [
+            ("fmc", |tcb| tcb.fmc = Some(0)),
+            ("fmc", |tcb| tcb.fmc = None),
+            ("bl", |tcb| tcb.bootloader = Some(0)),
+            ("tee", |tcb| tcb.tee = 0),
+            ("snp", |tcb| tcb.snp = 3),
+            ("ucode", |tcb| tcb.microcode = Some(0x51)),
+        ];
+        for (component, lower) in lowerings {
+            for which in ["current", "reported", "committed", "launch"] {
+                let mut report = turin_report();
+                lower(match which {
+                    "current" => &mut report.current_tcb,
+                    "reported" => &mut report.reported_tcb,
+                    "committed" => &mut report.committed_tcb,
+                    _ => &mut report.launch_tcb,
+                });
+                let appraisal = appraise_turin(&report, &predicate);
+                assert_eq!(appraisal.endorsed_minimum, None, "{which} {component}");
+                let reason = appraisal
+                    .out_of_date
+                    .unwrap_or_else(|| panic!("{which} {component} below must be out of date"));
+                assert!(reason.contains("Tinfoil-endorsed minimum"), "{reason}");
+                assert!(reason.contains(which) && reason.contains(component), "{reason}");
+                assert!(!reason.contains(';'), "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn turin_tcb_without_usable_endorsed_minimum_stays_not_proven() {
+        let report = turin_report();
+        let today = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::Verified(Arc::new(endorsements_for(
+                &report,
+                "amd-turin-prod",
+                turin_prod_platform_info(),
+            ))),
+        )
+        .expect("matches the endorsed platform policy");
+        assert!(today.not_proven.is_some());
+
+        let edits: [(&str, fn(&mut serde_json::Value)); 7] = [
+            ("minimum_tcb absent", |snp| {
+                snp.as_object_mut().unwrap().remove("minimum_tcb");
+            }),
+            ("minimum_tcb null", |snp| snp["minimum_tcb"] = serde_json::Value::Null),
+            ("minimum_tcb not an object", |snp| snp["minimum_tcb"] = "1.2.3".into()),
+            ("component missing", |snp| {
+                snp["minimum_tcb"].as_object_mut().unwrap().remove("snp_spl");
+            }),
+            ("component out of range", |snp| snp["minimum_tcb"]["ucode_spl"] = 300.into()),
+            ("unknown component", |snp| snp["minimum_tcb"]["future_spl"] = 1.into()),
+            ("no FMC minimum on Turin", |snp| {
+                snp["minimum_tcb"].as_object_mut().unwrap().remove("fmc_spl");
+            }),
+        ];
+        for (case, edit) in edits {
+            let mut predicate = recorded_predicate();
+            edit(&mut predicate["policies"]["amd-turin-prod"]["sev_snp"]);
+            assert_eq!(appraise_turin(&report, &predicate), today, "{case}");
+        }
+
+        let mut predicate = recorded_predicate();
+        predicate["policies"]["amd-turin-prod"]["sev_snp"]["minimum_launch_tcb"] = "x".into();
+        assert_eq!(appraise_turin(&report, &predicate), today);
+
+        let unlisted = turin_report_with_tsme_on();
+        let endorsements = VerifiedPlatformEndorsements::from_signed_predicate(
+            &recorded_predicate(),
+            "platform-v0.1.15",
+        )
+        .expect("predicate must deserialize");
+        let appraisal = check_snp_policy(
+            &unlisted,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::Verified(Arc::new(endorsements)),
+        )
+        .expect("TSME on passes the local rule");
+        assert_eq!(appraisal.endorsed_minimum, None);
+        assert!(appraisal.not_proven.is_some());
+    }
+
+    #[test]
+    fn endorsed_minimum_never_overrides_amd_minimum() {
+        let mut predicate = recorded_predicate();
+        for key in ["minimum_tcb", "minimum_launch_tcb"] {
+            predicate["policies"]["amd-turin-prod"]["sev_snp"][key]["ucode_spl"] = 0x40.into();
+        }
+        let mut turin = turin_report();
+        for tcb in [
+            &mut turin.current_tcb,
+            &mut turin.reported_tcb,
+            &mut turin.committed_tcb,
+            &mut turin.launch_tcb,
+        ] {
+            tcb.microcode = Some(0x50);
+        }
+        let appraisal = appraise_turin(&turin, &predicate);
+        assert_eq!(appraisal.endorsed_minimum, None);
+        let reason = appraisal.out_of_date.expect("below AMD-SB-3027 for Turin C1");
+        assert!(reason.contains("AMD-SB-3027"), "{reason}");
+        assert!(!reason.contains("Tinfoil"), "{reason}");
+
+        let genoa = |report: &AttestationReport| {
+            check_snp_policy(
+                report,
+                &SnpPolicy::default(),
+                Some(Generation::Genoa),
+                endorsements_listing(&recorded_predicate(), report, "amd-genoa-dev"),
+            )
+            .expect("matches the endorsed Genoa platform policy")
+        };
+        let without_endorsed_minimum = |report: &AttestationReport| {
+            let mut predicate = recorded_predicate();
+            let snp = predicate["policies"]["amd-genoa-dev"]["sev_snp"]
+                .as_object_mut()
+                .unwrap();
+            snp.remove("minimum_tcb");
+            snp.remove("minimum_launch_tcb");
+            check_snp_policy(
+                report,
+                &SnpPolicy::default(),
+                Some(Generation::Genoa),
+                endorsements_listing(&predicate, report, "amd-genoa-dev"),
+            )
+            .expect("matches the endorsed Genoa platform policy")
+        };
+
+        let mut behind = genoa_router_report();
+        for tcb in [&mut behind.current_tcb, &mut behind.reported_tcb] {
+            tcb.snp = 0x17;
+            tcb.microcode = Some(0x54);
+        }
+        let appraisal = genoa(&behind);
+        assert!(
+            appraisal
+                .out_of_date
+                .as_deref()
+                .is_some_and(|reason| reason.contains("AMD-SB-3027 (Low) requires microcode >= 0x56")),
+            "{appraisal:?}"
+        );
+
+        let mut unlisted_variant = genoa_router_report();
+        unlisted_variant.cpuid_step = Some(3);
+        assert!(genoa(&unlisted_variant).not_proven.is_some());
+
+        for report in [genoa_router_report(), behind, unlisted_variant] {
+            assert_eq!(genoa(&report), without_endorsed_minimum(&report));
+        }
+    }
+
+
+    fn baseline_component<'a>(
+        baseline: &'a AmdBaseline,
+        set: &str,
+        component: AmdBaselineComponentKind,
+    ) -> &'a AmdBaselineComponent {
+        let components = match set {
+            "current" => &baseline.tcbs.current,
+            "reported" => &baseline.tcbs.reported,
+            "committed" => &baseline.tcbs.committed,
+            "launch" => &baseline.tcbs.launch,
+            _ => unreachable!("unknown TCB set {set}"),
+        };
+        components
+            .iter()
+            .find(|entry| entry.component == component)
+            .unwrap_or_else(|| panic!("{component:?} is in the {set} TCB"))
+    }
+
+    fn unmet_of(component: &AmdBaselineComponent) -> Vec<(&str, u8)> {
+        component
+            .unmet_bulletins
+            .iter()
+            .map(|unmet| (unmet.bulletin.as_str(), unmet.value))
+            .collect()
+    }
+
+    #[test]
+    fn turin_fixture_amd_baseline_is_behind_while_the_gate_stays_credited() {
+        let report = turin_report();
+        let predicate = recorded_predicate();
+        let appraisal = appraise_turin(&report, &predicate);
+        assert!(appraisal.endorsed_minimum.is_some(), "gate credited");
+        assert_eq!(appraisal.out_of_date, None);
+
+        let baseline = amd_baseline(&report, &turin_policy(), Generation::Turin);
+        assert_eq!(baseline.verdict, AmdBaselineVerdict::Behind);
+        assert_eq!(baseline.generation, "Turin");
+        assert_eq!(baseline.variant.as_deref(), Some("Turin C1"));
+        assert_eq!(baseline.summary, "behind AMD latest: snp 5 < 8 (AMD-SB-3059)");
+
+        let snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
+        assert_eq!((snp.actual, snp.reference), (5, Some(8)));
+        assert_eq!(snp.source.as_deref(), Some("AMD-SB-3059"));
+        assert_eq!(snp.verdict, AmdBaselineComponentVerdict::Below);
+        assert_eq!(
+            unmet_of(snp),
+            vec![
+                ("AMD-SB-3059", 8),
+                ("AMD-SB-3038", 7),
+                ("AMD-SB-3037", 6),
+                ("AMD-SB-3054", 6),
+            ]
+        );
+
+        let microcode =
+            baseline_component(&baseline, "current", AmdBaselineComponentKind::Microcode);
+        assert_eq!((microcode.actual, microcode.reference), (97, Some(81)));
+        assert_eq!(microcode.source.as_deref(), Some("AMD-SB-3027"));
+        assert_eq!(microcode.verdict, AmdBaselineComponentVerdict::AtOrAbove);
+        assert_eq!(unmet_of(microcode), Vec::new());
+
+        for kind in [
+            AmdBaselineComponentKind::Bootloader,
+            AmdBaselineComponentKind::Tee,
+            AmdBaselineComponentKind::Fmc,
+        ] {
+            let component = baseline_component(&baseline, "current", kind);
+            assert_eq!(component.reference, None, "{kind:?}");
+            assert_eq!(component.source, None, "{kind:?}");
+            assert_eq!(component.verdict, AmdBaselineComponentVerdict::Unknown, "{kind:?}");
+            assert_eq!(unmet_of(component), Vec::new(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn amd_baseline_appraises_every_tcb_set_independently() {
+        let mut report = turin_report();
+        report.launch_tcb = sev::firmware::host::TcbVersion {
+            fmc: Some(0),
+            bootloader: Some(0),
+            tee: 0,
+            snp: 0,
+            microcode: Some(0x51),
+        };
+        let baseline = amd_baseline(&report, &turin_policy(), Generation::Turin);
+
+        let sets = [
+            &baseline.tcbs.current,
+            &baseline.tcbs.reported,
+            &baseline.tcbs.committed,
+            &baseline.tcbs.launch,
+        ];
+        assert!(sets.iter().all(|set| set.len() == 5), "four sets, five components each");
+
+        let launch_snp = baseline_component(&baseline, "launch", AmdBaselineComponentKind::Snp);
+        assert_eq!(launch_snp.actual, 0);
+        assert_eq!(launch_snp.verdict, AmdBaselineComponentVerdict::Below);
+        assert_eq!(
+            unmet_of(launch_snp),
+            vec![
+                ("AMD-SB-3059", 8),
+                ("AMD-SB-3038", 7),
+                ("AMD-SB-3037", 6),
+                ("AMD-SB-3054", 6),
+                ("AMD-SB-3058", 5),
+            ]
+        );
+        let launch_microcode =
+            baseline_component(&baseline, "launch", AmdBaselineComponentKind::Microcode);
+        assert_eq!(launch_microcode.actual, 81);
+        assert_eq!(launch_microcode.verdict, AmdBaselineComponentVerdict::AtOrAbove);
+
+        let current_snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
+        assert_eq!(current_snp.actual, 5);
+        assert_eq!(unmet_of(current_snp).len(), 4);
+        let committed = baseline_component(&baseline, "committed", AmdBaselineComponentKind::Snp);
+        assert_eq!(committed.actual, 5);
+    }
+
+    #[test]
+    fn amd_baseline_verdict_is_behind_when_only_the_launch_tcb_is_behind() {
+        let mut report = turin_report();
+        let latest = sev::firmware::host::TcbVersion {
+            fmc: Some(1),
+            bootloader: Some(3),
+            tee: 2,
+            snp: 8,
+            microcode: Some(0x61),
+        };
+        report.current_tcb = latest;
+        report.reported_tcb = latest;
+        report.committed_tcb = latest;
+        report.launch_tcb = sev::firmware::host::TcbVersion { snp: 5, ..latest };
+        let baseline = amd_baseline(&report, &turin_policy(), Generation::Turin);
+        assert_eq!(baseline.verdict, AmdBaselineVerdict::Behind);
+        assert_eq!(
+            baseline.summary,
+            "behind AMD latest: launch TCB snp 5 < 8 (AMD-SB-3059)"
+        );
+        assert!(baseline
+            .tcbs
+            .current
+            .iter()
+            .all(|component| component.verdict != AmdBaselineComponentVerdict::Below));
+    }
+
+    #[test]
+    fn amd_baseline_verdicts_current_unknown_and_without_cpuid() {
+        let mut report = turin_report();
+        for tcb in [
+            &mut report.current_tcb,
+            &mut report.reported_tcb,
+            &mut report.committed_tcb,
+            &mut report.launch_tcb,
+        ] {
+            *tcb = sev::firmware::host::TcbVersion {
+                fmc: Some(1),
+                bootloader: Some(3),
+                tee: 2,
+                snp: 8,
+                microcode: Some(0x61),
+            };
+        }
+        let baseline = amd_baseline(&report, &turin_policy(), Generation::Turin);
+        assert_eq!(baseline.verdict, AmdBaselineVerdict::Current);
+        assert_eq!(
+            baseline.summary,
+            "at or above AMD latest for every published component \
+             (bl/tee/fmc: AMD publishes no value)"
+        );
+        let snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
+        assert_eq!(snp.verdict, AmdBaselineComponentVerdict::AtOrAbove);
+        assert_eq!(unmet_of(snp), Vec::new());
+
+        let mut no_reference = turin_report();
+        no_reference.cpuid_mod_id = Some(0x04);
+        let mut no_levels = turin_policy();
+        no_levels.published_snp_levels = Vec::new();
+        let baseline = amd_baseline(&no_reference, &no_levels, Generation::Turin);
+        assert_eq!(baseline.verdict, AmdBaselineVerdict::Unknown);
+        assert_eq!(baseline.summary, "no AMD-published reference for this CPU");
+        assert_eq!(baseline.variant, None);
+        assert!(baseline
+            .tcbs
+            .current
+            .iter()
+            .all(|component| component.verdict == AmdBaselineComponentVerdict::Unknown));
+
+        let tcb = sev::firmware::host::TcbVersion {
+            fmc: None,
+            bootloader: Some(10),
+            tee: 0,
+            snp: 27,
+            microcode: Some(88),
+        };
+        let legacy = AttestationReport {
+            version: 2,
+            plat_info: <sev::firmware::guest::PlatformInfo as From<u64>>::from(2),
+            current_tcb: tcb,
+            reported_tcb: tcb,
+            ..AttestationReport::default()
+        };
+        let baseline = amd_baseline(&legacy, &turin_policy(), Generation::Genoa);
+        assert_eq!(baseline.generation, "Genoa");
+        assert_eq!(baseline.variant, None);
+        let microcode =
+            baseline_component(&baseline, "current", AmdBaselineComponentKind::Microcode);
+        assert_eq!(microcode.reference, None);
+        assert_eq!(microcode.verdict, AmdBaselineComponentVerdict::Unknown);
+        let snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
+        assert_eq!(snp.reference, Some(30));
+        assert_eq!(snp.source.as_deref(), Some("AMD-SB-3059"));
+    }
+
+    #[test]
+    fn genoa_router_report_amd_baseline_uses_variant_table_references() {
+        let report = genoa_router_report();
+        let baseline = amd_baseline(&report, &turin_policy(), Generation::Genoa);
+        assert_eq!(baseline.verdict, AmdBaselineVerdict::Behind);
+        assert_eq!(baseline.variant.as_deref(), Some("Genoa B1"));
+        assert_eq!(baseline.summary, "behind AMD latest: snp 27 < 30 (AMD-SB-3059)");
+
+        let snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
+        assert_eq!((snp.actual, snp.reference), (27, Some(30)));
+        assert_eq!(
+            unmet_of(snp),
+            vec![("AMD-SB-3059", 30), ("AMD-SB-3037", 29), ("AMD-SB-3038", 29)]
+        );
+
+        let microcode =
+            baseline_component(&baseline, "current", AmdBaselineComponentKind::Microcode);
+        assert_eq!((microcode.actual, microcode.reference), (88, Some(86)));
+        assert_eq!(microcode.source.as_deref(), Some("AMD-SB-3027"));
+        assert_eq!(microcode.verdict, AmdBaselineComponentVerdict::AtOrAbove);
+        assert_eq!(unmet_of(microcode), Vec::new());
+
+        assert_eq!(baseline.tcbs.current.len(), 4);
+        assert!(
+            baseline
+                .tcbs
+                .current
+                .iter()
+                .all(|component| component.component != AmdBaselineComponentKind::Fmc),
+            "a pre-Turin report carries no fmc component"
+        );
+        for kind in [AmdBaselineComponentKind::Bootloader, AmdBaselineComponentKind::Tee] {
+            assert_eq!(
+                baseline_component(&baseline, "current", kind).verdict,
+                AmdBaselineComponentVerdict::Unknown
+            );
+        }
+
+        let mut behind = genoa_router_report();
+        for tcb in [&mut behind.current_tcb, &mut behind.reported_tcb] {
+            tcb.snp = 0x17;
+            tcb.microcode = Some(0x54);
+        }
+        let appraisal = check_snp_policy(
+            &behind,
+            &turin_policy(),
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a platform behind AMD's level is not a policy rejection");
+        assert!(appraisal
+            .out_of_date
+            .as_deref()
+            .is_some_and(|reason| reason.contains("AMD-SB-3027")));
+    }
+
+    #[test]
+    fn snp_result_serializes_amd_baseline_and_omits_it_when_absent() {
+        let baseline = amd_baseline(&turin_report(), &turin_policy(), Generation::Turin);
+        let mut result = SnpVerificationResult::default();
+        result.amd_baseline = Some(baseline);
+        let json = serde_json::to_value(&result).expect("result serializes");
+        let stored = &json["amd_baseline"];
+        assert_eq!(stored["verdict"], serde_json::json!("behind"));
+        assert_eq!(stored["generation"], serde_json::json!("Turin"));
+        assert_eq!(stored["variant"], serde_json::json!("Turin C1"));
+        for key in ["summary", "reference_note", "tcbs"] {
+            assert!(stored.as_object().unwrap().contains_key(key), "{key}");
+        }
+        for set in ["current", "reported", "committed", "launch"] {
+            assert!(stored["tcbs"].as_object().unwrap().contains_key(set), "{set}");
+        }
+        for key in ["component", "actual", "reference", "source", "verdict", "unmet_bulletins"] {
+            assert!(
+                stored["tcbs"]["current"][0].as_object().unwrap().contains_key(key),
+                "{key}"
+            );
+        }
+        assert_eq!(stored["tcbs"]["current"][1]["component"], serde_json::json!("tee"));
+        assert_eq!(stored["tcbs"]["current"][2]["verdict"], serde_json::json!("below"));
+        assert_eq!(
+            stored["tcbs"]["current"][2]["unmet_bulletins"][0],
+            serde_json::json!({"bulletin": "AMD-SB-3059", "value": 8})
+        );
+
+        result.amd_baseline = None;
+        let json = serde_json::to_value(&result).expect("result serializes");
+        assert!(json.as_object().unwrap().get("amd_baseline").is_none());
+    }
+
+    #[test]
+    fn turin_fixture_amd_baseline_json_is_printed_for_the_contract() {
+        let baseline = amd_baseline(&turin_report(), &turin_policy(), Generation::Turin);
+        println!(
+            "amd_baseline for the fixture Turin report:\n{}",
+            serde_json::to_string_pretty(&baseline).expect("baseline serializes")
+        );
     }
 
     #[test]
@@ -1666,8 +2717,8 @@ mod tests {
     #[test]
     fn turin_microcode_below_the_published_minimum_is_out_of_date_not_rejected() {
         let mut report = turin_report_with_tsme_on();
-        report.current_tcb.microcode = 0x50;
-        report.reported_tcb.microcode = 0x50;
+        report.current_tcb.microcode = Some(0x50);
+        report.reported_tcb.microcode = Some(0x50);
         let reason = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
             .expect("a stale microcode is not a policy rejection")
             .out_of_date
@@ -1682,7 +2733,7 @@ mod tests {
         );
 
         let mut report = turin_report_with_tsme_on();
-        report.reported_tcb.microcode = 0x50;
+        report.reported_tcb.microcode = Some(0x50);
         let reason = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
             .expect("a stale reported microcode is not a policy rejection")
             .out_of_date
@@ -1690,7 +2741,7 @@ mod tests {
         assert!(reason.contains("Reported TCB below minimum"), "{reason}");
 
         let mut report = turin_report();
-        report.current_tcb.microcode = 0x50;
+        report.current_tcb.microcode = Some(0x50);
         let err = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
             .expect_err("TSME off is a policy rejection");
         assert!(err.to_string().contains("Platform TSME disabled"), "{err}");
@@ -1700,8 +2751,8 @@ mod tests {
     fn turin_dense_b0_uses_its_own_published_microcode_minimum() {
         let mut report = turin_report_with_tsme_on();
         report.cpuid_mod_id = Some(0x10);
-        report.current_tcb.microcode = 0x4E;
-        report.reported_tcb.microcode = 0x4E;
+        report.current_tcb.microcode = Some(0x4E);
+        report.reported_tcb.microcode = Some(0x4E);
         let appraisal = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
             .expect("Dense B0 at its published minimum must not fail");
         assert_eq!(appraisal.out_of_date, None);
@@ -1710,7 +2761,7 @@ mod tests {
             .expect("Turin TCB is not fully provable")
             .contains("no Turin bootloader/TEE/SNP/FMC minimum is enforced"));
 
-        report.current_tcb.microcode = 0x4D;
+        report.current_tcb.microcode = Some(0x4D);
         let reason = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
             .expect("a stale microcode is not a policy rejection")
             .out_of_date
@@ -1758,7 +2809,7 @@ mod tests {
         let set_tcb = |report: &mut AttestationReport, snp: u8, microcode: u8| {
             for tcb in [&mut report.current_tcb, &mut report.reported_tcb] {
                 tcb.snp = snp;
-                tcb.microcode = microcode;
+                tcb.microcode = Some(microcode);
             }
         };
 
@@ -1815,7 +2866,7 @@ mod tests {
         );
 
         let mut reported_below = genoa_router_report();
-        reported_below.reported_tcb.microcode = 0x54;
+        reported_below.reported_tcb.microcode = Some(0x54);
         let reason = check_snp_policy(&reported_below, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
             .expect("a platform behind AMD's level is not a policy rejection")
             .out_of_date
@@ -1856,10 +2907,10 @@ mod tests {
         ));
 
         let tcb = sev::firmware::host::TcbVersion {
-            bootloader: 10,
+            bootloader: Some(10),
             tee: 0,
             snp: 27,
-            microcode: 88,
+            microcode: Some(88),
             fmc: None,
         };
         let legacy = AttestationReport {
@@ -1879,8 +2930,14 @@ mod tests {
 
         let mut no_tsme = genoa_router_report();
         no_tsme.plat_info = <sev::firmware::guest::PlatformInfo as From<u64>>::from(0);
-        let err = check_snp_policy(&no_tsme, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect_err("TSME off must keep failing Milan/Genoa");
+        check_snp_policy(&no_tsme, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
+            .expect("TSME off passes the default policy");
+        let strict = SnpPolicy {
+            require_tsme: true,
+            ..SnpPolicy::default()
+        };
+        let err = check_snp_policy(&no_tsme, &strict, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
+            .expect_err("require_tsme rejects TSME off");
         assert!(err.to_string().contains("Platform TSME disabled"), "{err}");
     }
 
@@ -1964,10 +3021,10 @@ mod tests {
         let key = rcgen::KeyPair::from_pem(TEST_KEY_A_PEM).unwrap();
         let ark = ca_params("AMD ARK test", 1).self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &ark, &key)
+            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
             .unwrap();
         let vcek = leaf_params("AMD VCEK test", 3, chip_id, spl)
-            .signed_by(&key, &ask, &key)
+            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap())
             .unwrap();
         SyntheticChain { ark, ask, vcek }
     }
@@ -1980,14 +3037,14 @@ mod tests {
         let mut report = AttestationReport::default();
         report.version = 2;
         report.chip_id = *chip_id;
-        report.current_tcb.bootloader = current_tcb[0];
+        report.current_tcb.bootloader = Some(current_tcb[0]);
         report.current_tcb.tee = current_tcb[1];
         report.current_tcb.snp = current_tcb[2];
-        report.current_tcb.microcode = current_tcb[3];
-        report.reported_tcb.bootloader = reported_tcb[0];
+        report.current_tcb.microcode = Some(current_tcb[3]);
+        report.reported_tcb.bootloader = Some(reported_tcb[0]);
         report.reported_tcb.tee = reported_tcb[1];
         report.reported_tcb.snp = reported_tcb[2];
-        report.reported_tcb.microcode = reported_tcb[3];
+        report.reported_tcb.microcode = Some(reported_tcb[3]);
         report
     }
 
@@ -2017,7 +3074,7 @@ mod tests {
             revoked_certs,
             key_identifier_method: rcgen::KeyIdMethod::Sha256,
         }
-        .signed_by(issuer, issuer_key)
+        .signed_by(&rcgen::Issuer::from_ca_cert_der(issuer.der(), issuer_key).unwrap())
         .unwrap()
         .der()
         .to_vec()
@@ -2038,13 +3095,13 @@ mod tests {
         let key = rcgen::KeyPair::from_pem(TEST_KEY_A_PEM).unwrap();
         let ark = ca_params("AMD ARK test", 1).self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &ark, &key)
+            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
             .unwrap();
         let report = test_report(&chip_id, [1, 2, 3, 4], [1, 2, 3, 4]);
 
         let mut expired = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4]);
         expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
-        let vcek = expired.signed_by(&key, &ask, &key).unwrap();
+        let vcek = expired.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap()).unwrap();
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
             .expect_err("expired VCEK must be rejected");
         assert!(matches!(err, VerifyError::Certificate { .. }));
@@ -2052,7 +3109,7 @@ mod tests {
         let mut future = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4]);
         future.not_before = rcgen::date_time_ymd(2030, 1, 1);
         future.not_after = rcgen::date_time_ymd(2060, 1, 1);
-        let vcek = future.signed_by(&key, &ask, &key).unwrap();
+        let vcek = future.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap()).unwrap();
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
             .expect_err("future VCEK must be rejected");
         assert!(matches!(err, VerifyError::Certificate { .. }));
@@ -2098,11 +3155,11 @@ mod tests {
         let key = rcgen::KeyPair::from_pem(TEST_KEY_A_PEM).unwrap();
         let ark = ca_params("AMD ARK test", 1).self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &ark, &key)
+            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
             .unwrap();
         let rogue_ca = ca_params("Rogue CA", 9).self_signed(&key).unwrap();
         let vcek = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4])
-            .signed_by(&key, &rogue_ca, &key)
+            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(rogue_ca.der(), &key).unwrap())
             .unwrap();
         let report = test_report(&chip_id, [1, 2, 3, 4], [1, 2, 3, 4]);
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
@@ -2120,10 +3177,10 @@ mod tests {
             .push(rcgen::KeyUsagePurpose::KeyCertSign);
         let ark = ark_params.self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &ark, &key)
+            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
             .unwrap();
         let vcek = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4])
-            .signed_by(&key, &ask, &key)
+            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap())
             .unwrap();
         let report = test_report(&chip_id, [1, 2, 3, 4], [1, 2, 3, 4]);
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
@@ -2238,9 +3295,9 @@ mod tests {
                 ark_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
             }
             let ark = ark_params.self_signed(&key).unwrap();
-            let ask = ask_params.signed_by(&key, &ark, &key).unwrap();
+            let ask = ask_params.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap()).unwrap();
             let leaf = leaf_params("AMD VCEK test", 3, &chip, [1, 2, 3, 4])
-                .signed_by(&key, &ask, &key)
+                .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap())
                 .unwrap();
             assert!(
                 matches!(
@@ -2259,7 +3316,7 @@ mod tests {
         use ring::signature::{
             EcdsaKeyPair, RsaKeyPair, ECDSA_P384_SHA384_FIXED_SIGNING, RSA_PSS_SHA384,
         };
-        use x509_cert_v3::der::Decode;
+        use x509_cert::der::Decode;
 
 fn der_len(length: usize) -> Vec<u8> {
     if length < 0x80 {
@@ -2438,7 +3495,7 @@ fn synthetic_chain(spl: [u8; 4], chip_id: &[u8; 64]) -> SyntheticChain {
     let ark_der = resign_as_rsa_pss_sha384(ark.der().as_ref(), &ark_key.ring);
     // `ark` is still the right rcgen issuer object: the re-signed DER carries the same TBS.
     let ask = ca_params("AMD ASK test", 2)
-        .signed_by(&ask_key.rcgen, &ark, &ark_key.rcgen)
+        .signed_by(&ask_key.rcgen, &rcgen::Issuer::from_ca_cert_der(ark.der(), &ark_key.rcgen).unwrap())
         .unwrap();
     let ask_der = resign_as_rsa_pss_sha384(ask.der().as_ref(), &ark_key.ring);
 
@@ -2451,7 +3508,7 @@ fn synthetic_chain(spl: [u8; 4], chip_id: &[u8; 64]) -> SyntheticChain {
     )
     .expect("P-384 test key must parse");
     let vcek = leaf_params("AMD VCEK test", 3, chip_id, spl)
-        .signed_by(&vcek_key, &ask, &ask_key.rcgen)
+        .signed_by(&vcek_key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &ask_key.rcgen).unwrap())
         .unwrap();
     let vcek_der = resign_as_rsa_pss_sha384(vcek.der().as_ref(), &ask_key.ring);
 
@@ -2494,7 +3551,7 @@ fn synthetic_crl(
         revoked_certs,
         key_identifier_method: rcgen::KeyIdMethod::Sha256,
     }
-    .signed_by(issuer, &issuer_key.rcgen)
+    .signed_by(&rcgen::Issuer::from_ca_cert_der(issuer.der(), &issuer_key.rcgen).unwrap())
     .unwrap();
     resign_as_rsa_pss_sha384(crl.der().as_ref(), &issuer_key.ring)
 }
@@ -2506,10 +3563,10 @@ fn check_crl(chain: &SyntheticChain, crl_der: &[u8]) -> core_snp::Result<(u64, u
 }
 
 fn check_crl_at(chain: &SyntheticChain, crl_der: &[u8], now_epoch_ms: u64) -> core_snp::Result<(u64, u64)> {
-    let crl = x509_cert_v3::crl::CertificateList::from_der(crl_der)
+    let crl = x509_cert::crl::CertificateList::from_der(crl_der)
         .map_err(|err| attestation_core::Error::InvalidCertificate(format!("AMD KDS CRL is not a DER CRL: {err}")))?;
-    let ark = x509_cert_v3::Certificate::from_der(&chain.ark_der).unwrap();
-    let ask = x509_cert_v3::Certificate::from_der(&chain.ask_der).unwrap();
+    let ark = x509_cert::Certificate::from_der(&chain.ark_der).unwrap();
+    let ask = x509_cert::Certificate::from_der(&chain.ask_der).unwrap();
     let serials = [
         ark.tbs_certificate().serial_number().as_bytes().to_vec(),
         ask.tbs_certificate().serial_number().as_bytes().to_vec(),
@@ -2645,6 +3702,7 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
             let appraisal = match generation {
                 Generation::Turin => check_turin_tcb(&report, &policy),
                 Generation::Milan | Generation::Genoa => check_variant_tcb(&report, &policy),
+                Generation::Venice => unreachable!(),
             };
             format!("not_proven={:?}; out_of_date={:?}", appraisal.not_proven, appraisal.out_of_date)
         }
@@ -2673,7 +3731,7 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
             let mut params = leaf_params("AMD VCEK test", 3, chip_id, [1, 2, 3, 4]);
             params.not_after = rcgen::date_time_ymd(2021, 1, 1);
             let cert = params
-                .signed_by(&vcek_key, &chain.ask, &chain.ask_key.rcgen)
+                .signed_by(&vcek_key, &rcgen::Issuer::from_ca_cert_der(chain.ask.der(), &chain.ask_key.rcgen).unwrap())
                 .unwrap();
             (
                 resign_as_rsa_pss_sha384(cert.der().as_ref(), &chain.ask_key.ring),

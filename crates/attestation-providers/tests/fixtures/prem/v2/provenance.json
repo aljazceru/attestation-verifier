@@ -1,0 +1,29 @@
+{
+  "captured_at": "2026-12-14",
+  "captured_by": "one authenticated GET https://gateway.prem.io/attestation/attest?model=<id>&nonce=<64 random bytes, hex> per model, Authorization: Bearer PREM_API_KEY, via curl; no inference or other request was sent",
+  "notes": [
+    "attest-*.json hold the request nonce (hex), request time, response status/headers and the parsed JSON body of each live unified-attestation response (reticle 0.6.x CvmReport). The x-session-id header value was never recorded; only its presence (x_session_id_present).",
+    "attest-deepseek-v4.1-flash-1017.json: HTTP 200, cpu.Tdx (base64 Intel TDX quote, 5247 bytes), gpu.Nvidia detached EAT with 8 GPU tokens (GB100). report_data equals SHA-512(nonce || postcard(manifest)). MRTD/RTMR0-2/MRCONFIGID equal Trustbase v1.1.11 workload dsv41-flash-b200-hgx-8-768g release v0.3.21 (granite-rapids-a06d1).",
+    "attest-qwen38-27b.json: HTTP 200, cpu.Sev (parsed AMD SEV-SNP report, Genoa CPUID 25/17/1, version 3), gpu.Nvidia detached EAT with 1 GPU token (H100). report_data equals SHA-512(nonce || postcard(manifest)); launch measurement and host_data equal Trustbase qwen38-27b-h100-pcie-1-96g release v0.3.21 (EPYC-v4 entry).",
+    "attest-deepgram_general-nova-3.json: HTTP 502 Cloudflare origin_bad_gateway body (origin unavailable); not evidence of anything about the workload.",
+    "sev-postcard-qwen38.hex is the exact 590-byte postcard encoding of CpuReport::Sev for the qwen38 capture, produced with postcard 1.x over the sev 7.x types (the input to SHA-512 for the GPU nonce).",
+    "nras-jwks.json is the bounded subset of NVIDIA's public NRAS JWKS (https://nras.attestation.nvidia.com/.well-known/jwks.json, fetched 2026-12-14) holding only the two kids that signed these captures.",
+    "trustbase/ is the public Trustbase snapshot (https://trustbase.prem.io) fetched 2026-12-14: provenance.sigstore.json, measurements.json, policies.json, tdx/policy.rego, sev/policy.rego, nvidia/policy.rego and azure/policy.rego (the statement's first subject, used only as the Sigstore verification anchor). All are bound to the Sigstore bundle's subjects.",
+    "The CPU/GPU manufacturer verification (Intel PCS, AMD KDS, NRAS) is live-only; offline tests appraise bindings, measurements, EAT signatures (at the capture time) and the Sigstore bundle against the repository's Trustbase snapshot and trusted-root fixture."
+  ],
+  "files": {
+    "attest-deepseek-v4.1-flash-1017.json": { "kind": "prem-unified-attestation-capture", "status": 200 },
+    "attest-qwen38-27b.json": { "kind": "prem-unified-attestation-capture", "status": 200 },
+    "attest-deepgram_general-nova-3.json": { "kind": "prem-unified-attestation-capture", "status": 502 },
+    "sev-postcard-qwen38.hex": { "kind": "postcard-cpu-report-sev", "bytes": 590 },
+    "nras-jwks.json": { "kind": "nvidia-nras-jwks-subset", "keys": 2 },
+    "trustbase/provenance.sigstore.json": { "kind": "sigstore-bundle", "sha256": "a6841e2ec37aa1ee5ae35d864391f84982ace414e71412e27bdc8ebe8929609f" },
+    "trustbase/measurements.json": { "kind": "trustbase-measurements", "sha256": "c7f31e59e8de6b5b2a2a694f4fb1c6c2c0b6e76c05a34d1fa5351dc8083314de", "release": "v1.1.11" },
+    "trustbase/policies.json": { "kind": "trustbase-policy-index", "sha256": "1b37a4694cd3ea6fc70ed8b6a098a971dd33485496cec029b00ce13badcceadc" },
+    "trustbase/tdx/policy.rego": { "kind": "trustbase-rego-policy", "sha256": "470c42b3b82fbadf40b92382525123b64b023dfb066f159ac303bb197a21be5b" },
+    "trustbase/sev/policy.rego": { "kind": "trustbase-rego-policy", "sha256": "802b20d2ee6c177e552efa5cac381796aa8461e2f48c03ce93c41f592f13678e" },
+    "trustbase/nvidia/policy.rego": { "kind": "trustbase-rego-policy", "sha256": "23403163723e25372dc5efdb5f496c680bf27cbccc4769f509d0f1a65cdcc020" },
+    "trustbase/azure/policy.rego": { "kind": "trustbase-rego-policy", "sha256": "94f2d1cc38bcdff8994ae5f568e99f8f0da23060ffbe144b597931a5372bc168" }
+  },
+  "legacy": "The retired raw-route captures (/attestation/modules, /attestation/{tdx,sev}, /attestation/nvidia; 400 \"This attestation flow is no longer supported\" since 24 Nov 2026) are kept under ../legacy for the shared EAT/TDX regressions that still replay them."
+}

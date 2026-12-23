@@ -608,6 +608,9 @@ pub struct NrasAppraisalPolicy<'a> {
     pub nonce_case_insensitive: bool,
     /// `Expired` when `now_secs - exp > expiry_grace_secs`; -1 rejects at `exp` itself.
     pub expiry_grace_secs: i64,
+    /// An explicit `null` measurement-records claim fails, as a signed policy that defaults the
+    /// absent claim to `[]` and requires `[]` would.
+    pub null_measurement_records_fail: bool,
     pub now_secs: i64,
 }
 
@@ -877,7 +880,7 @@ pub fn appraise(facts: &NrasFacts, policy: &NrasAppraisalPolicy) -> Vec<Finding>
     }
     for gpu in &facts.gpus {
         appraise_binding_claims(&gpu.claims, Some(&gpu.module), policy, &mut findings);
-        appraise_gpu_claims(gpu, &mut findings);
+        appraise_gpu_claims(gpu, policy, &mut findings);
     }
     let mut identities = BTreeSet::new();
     for gpu in &facts.gpus {
@@ -1153,7 +1156,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn appraise_gpu_claims(gpu: &NrasGpuFacts, findings: &mut Vec<Finding>) {
+fn appraise_gpu_claims(
+    gpu: &NrasGpuFacts,
+    policy: &NrasAppraisalPolicy,
+    findings: &mut Vec<Finding>,
+) {
     let claims = &gpu.claims;
     let module = gpu.module.as_str();
     if claims.get("measres").and_then(Value::as_str) != Some("success") {
@@ -1206,7 +1213,7 @@ fn appraise_gpu_claims(gpu: &NrasGpuFacts, findings: &mut Vec<Finding>) {
     }
     if let Some(records) = claims
         .get("x-nvidia-mismatch-measurement-records")
-        .filter(|records| !records.is_null())
+        .filter(|records| policy.null_measurement_records_fail || !records.is_null())
     {
         if !records.as_array().is_some_and(Vec::is_empty) {
             findings.push(Finding::GpuMismatchedMeasurementRecords {

@@ -1,0 +1,124 @@
+{
+  "release": {
+    "previous": {
+      "measurements_sha256": "7be1623a60d9305506071a2f1ff5c25cff27ec2f144946593cf3b0314aa9f158",
+      "version": "v1.1.10"
+    },
+    "source_repository": "prem-research/trustbase",
+    "source_revision": "1f29f37cffc8d51adbdd0d5fd1332680b2906207",
+    "version": "v1.1.11"
+  },
+  "revoked": [],
+  "schema": "https://raw.githubusercontent.com/prem-research/trustbase/1f29f37cffc8d51adbdd0d5fd1332680b2906207/schemas/measurements.schema.json",
+  "schema_version": 1,
+  "workloads": {
+    "blz-1-h100-pcie-1-96g": {
+      "initdata": {
+        "algorithm": "sha384",
+        "digest": "f1b727792367bbe2964bd2ecca9b6af723b7041f47609768b83a4a1ff8988e6f6518f805cb7fea9d06cb576fd96b3a3c",
+        "host_data": "f1b727792367bbe2964bd2ecca9b6af723b7041f47609768b83a4a1ff8988e6f",
+        "mr_config_id": "f1b727792367bbe2964bd2ecca9b6af723b7041f47609768b83a4a1ff8988e6f6518f805cb7fea9d06cb576fd96b3a3c",
+        "path": "init-data/aaf3922f6affc082bedc47395435c4f65a9ffc6a3df6c6f98e4233fdf53651b6.toml",
+        "sha256": "aaf3922f6affc082bedc47395435c4f65a9ffc6a3df6c6f98e4233fdf53651b6"
+      },
+      "releases": {
+        "v0.3.21": {
+          "snp": {
+            "EPYC-Genoa-v1": "b5bb5632ace06c259211886e6af4daa72b2160bd7e05c3d7ff5774519a353250994a6af9200a33cfa3747f3b616d713a",
+            "EPYC-Milan-v2": "0f07455e37ab71654d33d38e2f60c6172b6514f9fa7c31d294ac7be753c35f45b4ffe1d978168b34d0bd6a5cae4309a4",
+            "EPYC-Turin": "7abdc0fc748b900fdd572a4f61d55a1bcc73e6f4e9ef40d1c410ba4d54e9065b37e474a64446cc9a380f53e5d05d9a68",
+            "EPYC-v4": "2337a466f1cfe1e149a8a185d2680bffef5fd1e422a0ee9bffc07daae464eba598c2829867df3ab408066bc834dc5754"
+          }
+        }
+      }
+    },
+    "diffusiongemma-26b-a4b-h100-pcie-1-96g": {
+      "initdata": {
+        "algorithm": "sha384",
+        "digest": "96bc4b802f73579014a91b41947acd496fe26c64e7089b3ab870a33003e92a34ebbc1e01cdbfbddb37cf243a0625681e",
+        "host_data": "96bc4b802f73579014a91b41947acd496fe26c64e7089b3ab870a33003e92a34",
+        "mr_config_id": "96bc4b802f73579014a91b41947acd496fe26c64e7089b3ab870a33003e92a34ebbc1e01cdbfbddb37cf243a0625681e",
+        "path": "init-data/a5966ead0f7fb67a900d688f1cce3c47c9c7e9e5ac7ef916fad6a12072d1f078.toml",
+        "sha256": "a5966ead0f7fb67a900d688f1cce3c47c9c7e9e5ac7ef916fad6a12072d1f078"
+      },
+      "releases": {
+        "v0.3.21": {
+          "snp": {
+            "EPYC-Genoa-v1": "b5bb5632ace06c259211886e6af4daa72b2160bd7e05c3d7ff5774519a353250994a6af9200a33cfa3747f3b616d713a",
+            "EPYC-Milan-v2": "0f07455e37ab71654d33d38e2f60c6172b6514f9fa7c31d294ac7be753c35f45b4ffe1d978168b34d0bd6a5cae4309a4",
+            "EPYC-Turin": "7abdc0fc748b900fdd572a4f61d55a1bcc73e6f4e9ef40d1c410ba4d54e9065b37e474a64446cc9a380f53e5d05d9a68",
+            "EPYC-v4": "2337a466f1cfe1e149a8a185d2680bffef5fd1e422a0ee9bffc07daae464eba598c2829867df3ab408066bc834dc5754"
+          }
+        }
+      }
+    },
+    "dsv41-flash-b200-hgx-8-768g": {
+      "initdata": {
+        "algorithm": "sha384",
+        "digest": "7fe21ee8d595362b0a9a8f63bd9415d08f20c03053c8a236f14390d5bede6d5402da19e059066b7237c1e28d699fd1b9",
+        "host_data": "7fe21ee8d595362b0a9a8f63bd9415d08f20c03053c8a236f14390d5bede6d54",
+        "mr_config_id": "7fe21ee8d595362b0a9a8f63bd9415d08f20c03053c8a236f14390d5bede6d5402da19e059066b7237c1e28d699fd1b9",
+        "path": "init-data/de37af9374e3e579fe5d8cd82f5176cd2a2ff5ec86193b2d9425d9466d06b943.toml",
+        "sha256": "de37af9374e3e579fe5d8cd82f5176cd2a2ff5ec86193b2d9425d9466d06b943"
+      },
+      "releases": {
+        "v0.3.21": {
+          "snp": {
+            "EPYC-Genoa-v1": "c29f007a169898e9664c35b9bb0afce4a5acf12d4ab8ab253dbde788b30b97ff2bfc347e61efe099e91471a181ca0151",
+            "EPYC-Milan-v2": "02099140e86e0db2124d7aa3f7e6ef1ff287a035195f35a25b44fc7f3af83e64f5f9ef256237f4a2d735b87a3f21fe0b",
+            "EPYC-Turin": "0917e9d2ecc6ce5a180dc53ad0b1b70971c95f0a93ce33b646312a52a579089fd69d411fa6c8dad4205d400533664695",
+            "EPYC-v4": "fc39e55510caedd8fe683214609c29f4cd66139da69c0283f91942b617dfb3adbadcc2edd5d86590f8f581bac869ffa9"
+          },
+          "tdx": {
+            "granite-rapids-a06d1": {
+              "mr_td": "c78e2b8b2f66207f3807d8d999f51e04f5eab8f7aa02614a86ddd81b61f4e79c5d7616664fcb190b8eaae2e26d60b12a",
+              "rtmr_0": "08ca8a65b96f5fc8d6f40c99d0ca853128382c5078f3d6a5bea1aa371255e8f87699209bc5284a2472adf537d6fa3c65",
+              "rtmr_1": "493e7266c34c9b158af04b43acf0bb667670a093d64d7f436031667431205e1098975cf4fd9b0f1cddfaf367e874e291",
+              "rtmr_2": "06b8f335020955e87122ad36fa0a66273116e7a5437cdd3473a03b985c326bc648590968131fc1875832a14a29ce3365"
+            }
+          }
+        }
+      }
+    },
+    "qwen38-27b-h100-pcie-1-96g": {
+      "initdata": {
+        "algorithm": "sha384",
+        "digest": "fde5adc04982b034c612700f2e82f80976aad020bd6b0bacb2b0bc4cfa560108d4993f41c37b91403e1d75121ef644b0",
+        "host_data": "fde5adc04982b034c612700f2e82f80976aad020bd6b0bacb2b0bc4cfa560108",
+        "mr_config_id": "fde5adc04982b034c612700f2e82f80976aad020bd6b0bacb2b0bc4cfa560108d4993f41c37b91403e1d75121ef644b0",
+        "path": "init-data/c96a24d47f5b08c19ba787bda7429597b7c339e253795d37b35b7005bd42fbbc.toml",
+        "sha256": "c96a24d47f5b08c19ba787bda7429597b7c339e253795d37b35b7005bd42fbbc"
+      },
+      "releases": {
+        "v0.3.21": {
+          "snp": {
+            "EPYC-Genoa-v1": "b5bb5632ace06c259211886e6af4daa72b2160bd7e05c3d7ff5774519a353250994a6af9200a33cfa3747f3b616d713a",
+            "EPYC-Milan-v2": "0f07455e37ab71654d33d38e2f60c6172b6514f9fa7c31d294ac7be753c35f45b4ffe1d978168b34d0bd6a5cae4309a4",
+            "EPYC-Turin": "7abdc0fc748b900fdd572a4f61d55a1bcc73e6f4e9ef40d1c410ba4d54e9065b37e474a64446cc9a380f53e5d05d9a68",
+            "EPYC-v4": "2337a466f1cfe1e149a8a185d2680bffef5fd1e422a0ee9bffc07daae464eba598c2829867df3ab408066bc834dc5754"
+          }
+        }
+      }
+    },
+    "qwen4-35b-a3b-h100-pcie-1-96g": {
+      "initdata": {
+        "algorithm": "sha384",
+        "digest": "bb8b250cef269a5c201f44f851c01afbf9faa02720ea133dba7b1113e55c45aaa42746b91ad89292526fc1752b4b7692",
+        "host_data": "bb8b250cef269a5c201f44f851c01afbf9faa02720ea133dba7b1113e55c45aa",
+        "mr_config_id": "bb8b250cef269a5c201f44f851c01afbf9faa02720ea133dba7b1113e55c45aaa42746b91ad89292526fc1752b4b7692",
+        "path": "init-data/579115f2ff5036dc1dcd3266f16167f8f695829c77be6a8a56201da2e3853289.toml",
+        "sha256": "579115f2ff5036dc1dcd3266f16167f8f695829c77be6a8a56201da2e3853289"
+      },
+      "releases": {
+        "v0.3.21": {
+          "snp": {
+            "EPYC-Genoa-v1": "b5bb5632ace06c259211886e6af4daa72b2160bd7e05c3d7ff5774519a353250994a6af9200a33cfa3747f3b616d713a",
+            "EPYC-Milan-v2": "0f07455e37ab71654d33d38e2f60c6172b6514f9fa7c31d294ac7be753c35f45b4ffe1d978168b34d0bd6a5cae4309a4",
+            "EPYC-Turin": "7abdc0fc748b900fdd572a4f61d55a1bcc73e6f4e9ef40d1c410ba4d54e9065b37e474a64446cc9a380f53e5d05d9a68",
+            "EPYC-v4": "2337a466f1cfe1e149a8a185d2680bffef5fd1e422a0ee9bffc07daae464eba598c2829867df3ab408066bc834dc5754"
+          }
+        }
+      }
+    }
+  }
+}

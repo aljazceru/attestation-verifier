@@ -77,7 +77,7 @@ pub struct GpuAppraisal {
     pub gaps: Vec<String>,
 }
 
-fn appraise_detached_eat_at(
+pub(crate) fn appraise_detached_eat_at(
     eat_text: &str,
     jwks: &Value,
     expected_nonce: &[u8; GPU_NONCE_LEN],
@@ -107,6 +107,7 @@ fn appraise_detached_eat_at(
         expected_claims_version: NVIDIA_CLAIMS_VERSION,
         nonce_case_insensitive: true,
         expiry_grace_secs: JWT_MAX_SKEW_SECS,
+        null_measurement_records_fail: true,
         now_secs,
     };
     let findings = core_nvidia::appraise(&facts, &policy);

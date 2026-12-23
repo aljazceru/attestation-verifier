@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum VerifyError {
     #[error("{source}")]
     HardwareAppraisal { source: Box<VerifyError> },
@@ -53,7 +53,7 @@ pub enum VerifyError {
     ManifestMismatch { reason: String },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum RejectedEvidence {
     Tdx(crate::tdx::TdxVerificationResult),
     Snp(crate::snp::SnpVerificationResult),

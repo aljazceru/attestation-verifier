@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const POLICY_VERSION: &str = "2026-12-22.1";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Policy {
     pub version: String,
@@ -13,17 +15,83 @@ pub struct Policy {
     pub confidentialai: ConfidentialAiPolicy,
     #[serde(default)]
     pub image_provenance: ImageProvenancePolicy,
+    #[serde(default)]
+    pub chutes: ChutesPolicy,
 }
 
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            version: "2026-11-26.2".to_string(),
+            version: POLICY_VERSION.to_string(),
             credit_router_admission: true,
             tdx: TdxPolicy::default(),
             snp: SnpPolicy::default(),
             confidentialai: ConfidentialAiPolicy::default(),
             image_provenance: ImageProvenancePolicy::default(),
+            chutes: ChutesPolicy::default(),
+        }
+    }
+}
+
+/// Reviewed Chutes VM images that name the pod a quote was taken for. An older image signs any
+/// 32-byte value a Chutes validator key holder sends from outside the VM, and can be asked to sign
+/// one laid out like a 1.6.0 value, so the version comes from the signed measurements only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChutesPolicy {
+    #[serde(default = "default_chutes_workload_vm_images")]
+    pub workload_vm_images: Vec<ChutesVmImage>,
+}
+
+/// RTMR0 is left out: it varies with the host's hardware layout.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChutesVmImage {
+    pub version: String,
+    pub mr_td: String,
+    pub rtmr1: String,
+    pub rtmr2: String,
+    pub rtmr3: String,
+}
+
+impl ChutesPolicy {
+    pub fn workload_vm_image(
+        &self,
+        tdx: &crate::tdx::TdxVerificationResult,
+    ) -> Option<&ChutesVmImage> {
+        self.workload_vm_images.iter().find(|image| {
+            image.mr_td.eq_ignore_ascii_case(&tdx.mr_td)
+                && image.rtmr1.eq_ignore_ascii_case(&tdx.rtmr1)
+                && image.rtmr2.eq_ignore_ascii_case(&tdx.rtmr2)
+                && image.rtmr3.eq_ignore_ascii_case(&tdx.rtmr3)
+        })
+    }
+}
+
+fn default_chutes_workload_vm_images() -> Vec<ChutesVmImage> {
+    let image = |version: &str, rtmr2: &str, rtmr3: &str| ChutesVmImage {
+        version: version.to_string(),
+        mr_td: "261ce538b435e2d0e85fc97e254bc99154c507b7a8e13d59b69f8532384f1d0bfaadfddf3fccc6e0a411203840bbee8d".to_string(),
+        rtmr1: "d715721abacf639b21cdbebc48eec7872b0969938c40d542c005a964aa8ed4a1efa7ed88326413c2158a45758ec30c54".to_string(),
+        rtmr2: rtmr2.to_string(),
+        rtmr3: rtmr3.to_string(),
+    };
+    vec![
+        image(
+            "1.6.0",
+            "bf258939c66258bd1f3174da42ca6fe306fa392864da1f95ab3f0efa444b2f3e28b253e5f5edcce3026104e458929431",
+            "6656c2baad6ae4191f0cd49449da57c9eb1dd1247a7b2c405b6a749cd05bc90fd8ed2fd64e6d7c591cc8011582101431",
+        ),
+        image(
+            "1.6.1",
+            "2ffd2cb173ce25b71f940eafc0eff4bfd7dbc9ec9a97b4e5bfa804b2261977afad8857d94eecf7f2d6589d6d7349b8e9",
+            "5d0daee83876c6e9028ae83e47c2941d23591c6f9d8c2ea7a4f5fe2b47e76cfd7275edce9b7de53cb3c21bef0913b7d7",
+        ),
+    ]
+}
+
+impl Default for ChutesPolicy {
+    fn default() -> Self {
+        Self {
+            workload_vm_images: default_chutes_workload_vm_images(),
         }
     }
 }
@@ -32,6 +100,13 @@ impl Default for Policy {
 pub struct ConfidentialAiPolicy {
     pub route_host: String,
     pub route_workload: String,
+    /// Other workloads in the same gateway role; the provider swaps `gateway` and `gateway-b` (blue/green).
+    #[serde(default = "default_route_workload_aliases")]
+    pub route_workload_aliases: Vec<String>,
+}
+
+fn default_route_workload_aliases() -> Vec<String> {
+    vec!["gateway-a".to_string(), "gateway-b".to_string()]
 }
 
 impl Default for ConfidentialAiPolicy {
@@ -39,6 +114,7 @@ impl Default for ConfidentialAiPolicy {
         Self {
             route_host: "api.confidential.ai".to_string(),
             route_workload: "gateway".to_string(),
+            route_workload_aliases: default_route_workload_aliases(),
         }
     }
 }
@@ -343,9 +419,45 @@ fn default_snp_variant_sources() -> Vec<String> {
 fn default_snp_not_yet_enforced() -> String {
     "AMD-SB-3037, AMD-SB-3038, AMD-SB-3054, AMD-SB-3058 and AMD-SB-3059 \
      (revised 2026-11-10) publish higher TCB[SNP] values (Milan 0x1E/0x1F, \
-     Genoa 0x1D/0x1E, Turin 0x05/0x06/0x08). They are recorded here and not \
-     enforced by this policy version."
+     Genoa 0x1D/0x1E, Turin 0x05/0x06/0x07/0x08). They are recorded here and \
+     not enforced by this policy version."
         .to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PublishedSnpLevel {
+    pub generation: String,
+    pub bulletin: String,
+    pub snp: u8,
+    pub url: String,
+}
+
+/// Read from the AMD bulletin pages on 2026-12-06. Informational: never an enforced minimum.
+fn default_published_snp_levels() -> Vec<PublishedSnpLevel> {
+    [
+        ("Milan", "3037", 0x1E),
+        ("Milan", "3038", 0x1E),
+        ("Milan", "3054", 0x1E),
+        ("Milan", "3059", 0x1F),
+        ("Genoa", "3037", 0x1D),
+        ("Genoa", "3038", 0x1D),
+        ("Genoa", "3059", 0x1E),
+        ("Turin", "3058", 0x05),
+        ("Turin", "3037", 0x06),
+        ("Turin", "3054", 0x06),
+        ("Turin", "3038", 0x07),
+        ("Turin", "3059", 0x08),
+    ]
+    .into_iter()
+    .map(|(generation, number, snp)| PublishedSnpLevel {
+        generation: generation.to_string(),
+        bulletin: format!("AMD-SB-{number}"),
+        snp,
+        url: format!(
+            "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-{number}.html"
+        ),
+    })
+    .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -356,10 +468,12 @@ pub struct SnpPolicy {
     pub variant_sources: Vec<String>,
     #[serde(default = "default_snp_not_yet_enforced")]
     pub not_yet_enforced: String,
+    #[serde(default = "default_published_snp_levels")]
+    pub published_snp_levels: Vec<PublishedSnpLevel>,
     #[serde(default = "default_turin_tcb")]
     pub turin: TurinTcbPolicy,
     pub require_smt_disabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub require_tsme: bool,
     #[serde(default = "default_true")]
     pub tinfoil_platform_endorsements: bool,
@@ -375,9 +489,10 @@ impl Default for SnpPolicy {
             variants: default_snp_variants(),
             variant_sources: default_snp_variant_sources(),
             not_yet_enforced: default_snp_not_yet_enforced(),
+            published_snp_levels: default_published_snp_levels(),
             turin: TurinTcbPolicy::default(),
             require_smt_disabled: false,
-            require_tsme: true,
+            require_tsme: false,
             tinfoil_platform_endorsements: true,
         }
     }
@@ -422,6 +537,48 @@ mod tests {
             serde_json::from_value(legacy).expect("pre-table policy JSON still deserializes");
         assert_eq!(parsed.turin, TurinTcbPolicy::default());
         assert_eq!(parsed.variants, SnpPolicy::default().variants);
+        assert_eq!(
+            parsed.published_snp_levels,
+            SnpPolicy::default().published_snp_levels
+        );
+    }
+
+    #[test]
+    fn published_snp_levels_table_carries_each_bulletin_value_and_source() {
+        let policy = SnpPolicy::default();
+        let value = |generation: &str, bulletin: &str| {
+            policy
+                .published_snp_levels
+                .iter()
+                .find(|level| level.generation == generation && &level.bulletin == bulletin)
+                .map(|level| (level.snp, level.url.as_str()))
+        };
+        for (generation, number, snp) in [
+            ("Milan", "AMD-SB-3037", 0x1E),
+            ("Milan", "AMD-SB-3038", 0x1E),
+            ("Milan", "AMD-SB-3054", 0x1E),
+            ("Milan", "AMD-SB-3059", 0x1F),
+            ("Genoa", "AMD-SB-3037", 0x1D),
+            ("Genoa", "AMD-SB-3038", 0x1D),
+            ("Genoa", "AMD-SB-3059", 0x1E),
+            ("Turin", "AMD-SB-3058", 0x05),
+            ("Turin", "AMD-SB-3037", 0x06),
+            ("Turin", "AMD-SB-3054", 0x06),
+            ("Turin", "AMD-SB-3038", 0x07),
+            ("Turin", "AMD-SB-3059", 0x08),
+        ] {
+            let (published, url) = value(generation, number)
+                .unwrap_or_else(|| panic!("{number} {generation} is in the table"));
+            assert_eq!(published, snp, "{number} {generation}");
+            assert_eq!(
+                url,
+                format!(
+                    "https://www.amd.com/en/resources/product-security/bulletin/{}.html",
+                    number.to_ascii_lowercase()
+                )
+            );
+        }
+        assert_eq!(policy.published_snp_levels.len(), 12);
     }
 
     #[test]

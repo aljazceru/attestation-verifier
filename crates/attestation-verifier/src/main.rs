@@ -1433,6 +1433,9 @@ fn is_supported_catalog_model(provider: &str, model: &str) -> bool {
         "websearch",
     ];
 
+    const TINFOIL_CHECKED_MODALITY_TERM: &[&str] =
+        &["audio", "embed", "embedding", "whisper", "stt", "tts", "voxtral"];
+
     let has_non_confidential_term = |candidate: &str| {
         NON_CONFIDENTIAL_TERM
             .iter()
@@ -1443,6 +1446,10 @@ fn is_supported_catalog_model(provider: &str, model: &str) -> bool {
         "prem" => true,
         // Only PPQ's private/ namespace is served through the TEE router.
         "ppq" => model.starts_with("private/"),
+        "tinfoil" => !NON_CONFIDENTIAL_TERM
+            .iter()
+            .filter(|term| !TINFOIL_CHECKED_MODALITY_TERM.contains(term))
+            .any(|term| normalized.contains(term)),
         // Other catalogs are already filtered to TEE-capable models when fetched.
         _ => !has_non_confidential_term(&normalized),
     }
@@ -1744,61 +1751,35 @@ mod tests {
     }
 
     #[test]
-    fn build_targets_with_catalogs_filters_tinfoil_utility_models() {
+    fn build_targets_with_catalogs_filters_tinfoil_tool_services_only() {
         let catalog = HashSet::from([
             "gemma4-31b".to_string(),
             "nomic-embed-text".to_string(),
             "doc-upload".to_string(),
             "voxtral-small-24b".to_string(),
+            "voxtral-mini-4b-realtime".to_string(),
             "whisper-large-v3-turbo".to_string(),
             "qwen3-tts".to_string(),
             "websearch".to_string(),
         ]);
 
         let targets = build_targets_with_catalogs(Some(&catalog), None, None, None, None, None);
-        let tinfoil_targets: Vec<_> = targets
-            .into_iter()
+        let models: HashSet<_> = targets
+            .iter()
             .filter(|target| target.provider == "tinfoil")
+            .filter_map(|target| target.model.as_deref())
             .collect();
 
-        assert!(tinfoil_targets
-            .iter()
-            .any(|target| target.model.as_deref() == Some("gemma4-31b")));
-        assert!(
-            !tinfoil_targets
-                .iter()
-                .any(|target| target.model.as_deref() == Some("nomic-embed-text")),
-            "expected embedding model to be filtered"
-        );
-        assert!(
-            !tinfoil_targets
-                .iter()
-                .any(|target| target.model.as_deref() == Some("doc-upload")),
-            "expected document utility model to be filtered"
-        );
-        assert!(
-            !tinfoil_targets
-                .iter()
-                .any(|target| target.model.as_deref() == Some("voxtral-small-24b")),
-            "expected audio model to be filtered"
-        );
-        assert!(
-            !tinfoil_targets
-                .iter()
-                .any(|target| target.model.as_deref() == Some("whisper-large-v3-turbo")),
-            "expected speech model to be filtered"
-        );
-        assert!(
-            !tinfoil_targets
-                .iter()
-                .any(|target| target.model.as_deref() == Some("qwen3-tts")),
-            "expected speech model to be filtered"
-        );
-        assert!(
-            !tinfoil_targets
-                .iter()
-                .any(|target| target.model.as_deref() == Some("websearch")),
-            "expected search utility to be filtered"
+        assert_eq!(
+            models,
+            HashSet::from([
+                "gemma4-31b",
+                "nomic-embed-text",
+                "voxtral-small-24b",
+                "voxtral-mini-4b-realtime",
+                "whisper-large-v3-turbo",
+                "qwen3-tts",
+            ])
         );
     }
 

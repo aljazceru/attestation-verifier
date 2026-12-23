@@ -35,6 +35,7 @@ pub fn acquire_writer(database_path: &Path) -> Result<std::fs::File> {
     } else {
         database_path
             .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .canonicalize()?
             .join(
@@ -958,6 +959,9 @@ mod tests {
                 evidence_attempts: None,
                 error: None,
                 delegated_admission: None,
+                quotes_gateway: None,
+                dstack_report_data_bound: None,
+                dstack_host_data_bound: None,
                 tdx: None,
                 snp: None,
                 nvidia: None,
@@ -970,11 +974,14 @@ mod tests {
                 tls_fingerprint: None,
                 tls_matches: None,
                 tls_endpoint: None,
+                                gateway_quote_verified: None,
+                gateway_tls_bound: None,
                 version: None,
                 last_deploy_tag: None,
                 app_name: None,
                 app_id: None,
                 report_data_binds_signer: None,
+                channel_key_unproven: None,
                 report_data_binds_nonce: None,
                 compose_images: None,
                 compose_images_provenance: None,

@@ -1,0 +1,11 @@
+{
+  "_note": "Public key material captured from live cloud-api.near.ai/v1/attestation/report?model=z-ai/glm-5.3-flash on 2026-12-05 (signing_algo=ed25519 and ecdsa). No secrets.",
+  "ed25519": {
+    "signing_address": "5a0210f2442c79355784f9de021985429561da5bacc3a4424b01ac52b7e0caff",
+    "signing_public_key": "5a0210f2442c79355784f9de021985429561da5bacc3a4424b01ac52b7e0caff"
+  },
+  "ecdsa": {
+    "signing_address": "0x3b753b4406613c5e70ae640508632b600424fa0c",
+    "signing_public_key": "42d42e51842e50841e08b096b62cdaf52786c7ce0b04577bb476cef327d42d8db9cc9dd35c9738bf7769e2b33d51c0a2d9aa01e85da0507ddb4e875a2b5bdfd1"
+  }
+}

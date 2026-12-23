@@ -134,6 +134,7 @@ pub async fn verify_tdx_quote(
         reason: format!("Quote parse failed: {}", e),
     })?;
 
+    let td = td_report_base(&quote.report)?;
     let (
         report_data,
         tee_tcb_svn,
@@ -146,52 +147,19 @@ pub async fn verify_tdx_quote(
         rtmr1,
         rtmr2,
         rtmr3,
-    ) = match &quote.report {
-        dcap_qvl::quote::Report::TD10(td) => (
-            &td.report_data[..],
-            &td.tee_tcb_svn,
-            &td.mr_seam,
-            &td.td_attributes,
-            &td.xfam,
-            &td.mr_td,
-            &td.mr_config_id,
-            &td.rt_mr0,
-            &td.rt_mr1,
-            &td.rt_mr2,
-            &td.rt_mr3,
-        ),
-        dcap_qvl::quote::Report::TD15(td) => (
-            &td.base.report_data[..],
-            &td.base.tee_tcb_svn,
-            &td.base.mr_seam,
-            &td.base.td_attributes,
-            &td.base.xfam,
-            &td.base.mr_td,
-            &td.base.mr_config_id,
-            &td.base.rt_mr0,
-            &td.base.rt_mr1,
-            &td.base.rt_mr2,
-            &td.base.rt_mr3,
-        ),
-        dcap_qvl::quote::Report::TD15Ex(td) => (
-            &td.base.base.report_data[..],
-            &td.base.base.tee_tcb_svn,
-            &td.base.base.mr_seam,
-            &td.base.base.td_attributes,
-            &td.base.base.xfam,
-            &td.base.base.mr_td,
-            &td.base.base.mr_config_id,
-            &td.base.base.rt_mr0,
-            &td.base.base.rt_mr1,
-            &td.base.base.rt_mr2,
-            &td.base.base.rt_mr3,
-        ),
-        dcap_qvl::quote::Report::SgxEnclave(_) => {
-            return Err(VerifyError::TdxQuote {
-                reason: "SGX enclave reports not supported".to_string(),
-            })
-        }
-    };
+    ) = (
+        &td.report_data[..],
+        &td.tee_tcb_svn,
+        &td.mr_seam,
+        &td.td_attributes,
+        &td.xfam,
+        &td.mr_td,
+        &td.mr_config_id,
+        &td.rt_mr0,
+        &td.rt_mr1,
+        &td.rt_mr2,
+        &td.rt_mr3,
+    );
 
     if let Some(expected) = expected_nonce {
         let nonce_in_report = &report_data[..32.min(report_data.len())];
@@ -203,12 +171,6 @@ pub async fn verify_tdx_quote(
         }
     }
 
-    let td = match &quote.report {
-        dcap_qvl::quote::Report::TD10(td) => td,
-        dcap_qvl::quote::Report::TD15(td) => &td.base,
-        dcap_qvl::quote::Report::TD15Ex(td) => &td.base.base,
-        dcap_qvl::quote::Report::SgxEnclave(_) => unreachable!(),
-    };
     let mut result = TdxVerificationResult {
         seam_attributes: hex::encode(td.seam_attributes),
         mr_owner: hex::encode(td.mr_owner),
@@ -252,6 +214,22 @@ pub async fn verify_tdx_quote(
             })
         }
         Err(other) => Err(other),
+    }
+}
+
+pub(crate) fn td_report_base(
+    report: &dcap_qvl::quote::Report,
+) -> Result<&dcap_qvl::quote::TDReport10, VerifyError> {
+    match report {
+        dcap_qvl::quote::Report::TD10(td) => Ok(td),
+        dcap_qvl::quote::Report::TD15(td) => Ok(&td.base),
+        dcap_qvl::quote::Report::TD15Ex(td) if td.vmid == 0 => Ok(&td.base.base),
+        dcap_qvl::quote::Report::TD15Ex(td) => Err(VerifyError::TdxQuote {
+            reason: format!("TDX 1.5ex report for partitioned TD VM {} not supported", td.vmid),
+        }),
+        dcap_qvl::quote::Report::SgxEnclave(_) => Err(VerifyError::TdxQuote {
+            reason: "SGX enclave reports not supported".to_string(),
+        }),
     }
 }
 
@@ -373,6 +351,44 @@ mod tests {
         );
     }
 
+    /// 48-byte header, 6-byte body header, `body`, then the auth data of the recorded v4 quote.
+    fn quote_v5(body_type: u16, body: &[u8]) -> Vec<u8> {
+        let recorded = include_bytes!("../tests/fixtures/prem/legacy/tdx-quote.bin");
+        let mut quote = vec![0u8; 48];
+        quote[0..2].copy_from_slice(&5u16.to_le_bytes());
+        // TEE type 0x81 is TDX; body types 2, 3 and 4 are TD 1.0, 1.5 and 1.5ex.
+        quote[4..8].copy_from_slice(&0x81u32.to_le_bytes());
+        quote.extend_from_slice(&body_type.to_le_bytes());
+        quote.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        quote.extend_from_slice(body);
+        quote.extend_from_slice(&recorded[48 + 584..]);
+        quote
+    }
+
+    #[test]
+    fn td_report_base_reads_every_td_body_and_refuses_a_partitioned_td_vm() {
+        for (body_type, len) in [(2u16, 584usize), (3, 648)] {
+            let parsed = dcap_qvl::quote::Quote::parse(&quote_v5(body_type, &vec![0u8; len])).unwrap();
+            td_report_base(&parsed.report).expect("TD 1.0 and TD 1.5 bodies are read");
+        }
+
+        // TD 1.5ex (885 bytes) is the 648-byte TD 1.5 report followed by the 1-byte VM index.
+        let mut body = [0u8; 885];
+        let parsed = dcap_qvl::quote::Quote::parse(&quote_v5(4, &body)).unwrap();
+        assert_eq!(td_report_base(&parsed.report).unwrap().report_data, [0u8; 64]);
+
+        for vmid in [1u8, 2, 3] {
+            body[648] = vmid;
+            let parsed = dcap_qvl::quote::Quote::parse(&quote_v5(4, &body)).unwrap();
+            let err = td_report_base(&parsed.report).expect_err("a partitioned TD VM report");
+            let expected = format!("TDX 1.5ex report for partitioned TD VM {vmid} not supported");
+            assert!(
+                matches!(&err, VerifyError::TdxQuote { reason } if reason == &expected),
+                "{err}"
+            );
+        }
+    }
+
     #[test]
     fn tdx_qvl_out_of_date_is_its_own_outcome_with_the_open_advisories() {
         let advisories = vec!["INTEL-SA-00000".to_string()];
@@ -415,7 +431,7 @@ mod tests {
 
     #[test]
     fn recorded_tdx_obeys_configurable_masks_and_never_allows_debug() {
-        let quote = dcap_qvl::quote::Quote::parse(include_bytes!("../tests/fixtures/prem/tdx-quote.bin")).unwrap();
+        let quote = dcap_qvl::quote::Quote::parse(include_bytes!("../tests/fixtures/prem/legacy/tdx-quote.bin")).unwrap();
         let td = match &quote.report {
             dcap_qvl::quote::Report::TD10(td) => td,
             dcap_qvl::quote::Report::TD15(td) => &td.base,

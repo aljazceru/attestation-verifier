@@ -199,6 +199,7 @@ fn monitor_policy<'a>(nonce_hex: &'a str, now_secs: i64) -> NrasAppraisalPolicy<
         expected_claims_version: NVIDIA_NRAS_CLAIMS_VERSION,
         nonce_case_insensitive: true,
         expiry_grace_secs: 60,
+        null_measurement_records_fail: true,
         now_secs,
     }
 }
@@ -207,6 +208,7 @@ fn sdk_policy<'a>(nonce_hex: &'a str, now_secs: i64) -> NrasAppraisalPolicy<'a> 
     NrasAppraisalPolicy {
         nonce_case_insensitive: false,
         expiry_grace_secs: -1,
+        null_measurement_records_fail: false,
         ..monitor_policy(nonce_hex, now_secs)
     }
 }

@@ -136,8 +136,8 @@ fn aci_report_binding_matches_monitor_test_values() {
     let nonce="nonce-1";
     let identity=SigningKey::from_bytes((&[7u8;32]).into()).unwrap();
     let e2ee=SigningKey::from_bytes((&[9u8;32]).into()).unwrap();
-    let identity_public=identity.verifying_key().to_encoded_point(false).as_bytes().to_vec();
-    let e2ee_public=e2ee.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+    let identity_public=identity.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+    let e2ee_public=e2ee.verifying_key().to_sec1_point(false).as_bytes().to_vec();
     let keyset=aci::WorkloadKeyset{
         workload_identity:aci::WorkloadIdentity{public_key:aci::PublicKeyMaterial{algo:"ecdsa-secp256k1".into(),public_key_hex:dstack::hex_encode(&identity_public)},subject:None},
         keyset_epoch:aci::KeysetEpoch{version:1,not_after:2_000},receipt_signing_keys:vec![],

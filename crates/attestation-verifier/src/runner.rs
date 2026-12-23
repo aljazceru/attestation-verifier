@@ -4,15 +4,16 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
 use futures_util::stream::{self, StreamExt, TryStreamExt};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::chutes::{
+    chutes_expected_report_data, ChutesE2eInstancesResponse, ChutesQuoteBoundEvidence,
+    ChutesWorkload,
+};
 use crate::error::{RejectedEvidence, VerifyError};
 use crate::evidence::{decode_captured_json, record_http_error_response};
-use crate::nanogpt::{
-    chutes_expected_report_data, chutes_report_data_binds_key_and_nonce, ChutesE2eInstancesResponse,
-};
 use crate::policy::Policy;
 
 const PROVIDER_HTTP_TIMEOUT_SECS: u64 = 30;
@@ -210,6 +211,10 @@ pub struct CheckResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compose_hash_vs_tcb: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub dstack_report_data_bound: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dstack_host_data_bound: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub compose_manager_quote_verified: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compose_manager_report_data_bound: Option<bool>,
@@ -224,6 +229,10 @@ pub struct CheckResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_endpoint: Option<crate::tls::TlsEndpoint>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_quote_verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_tls_bound: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_deploy_tag: Option<String>,
@@ -233,6 +242,8 @@ pub struct CheckResult {
     pub app_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_data_binds_signer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_key_unproven: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_data_binds_nonce: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,6 +338,8 @@ pub struct CheckResult {
     pub tinfoil_direct_enclave: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delegated_admission: Option<crate::tinfoil::RouterAdmission>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quotes_gateway: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trust_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -915,14 +928,9 @@ fn is_confidential_catalog_model(provider: &str, model: &str, payload: &serde_js
             let id = model.to_ascii_lowercase();
             let is_phala = owned_by.contains("phala") || id.starts_with("phala/");
             is_phala
-                || payload
-                    .get("gpu_tee")
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false)
-                || payload
-                    .get("tee")
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false)
+                || ["is_tee", "gpu_tee", "tee"]
+                    .iter()
+                    .any(|flag| payload.get(flag).and_then(|value| value.as_bool()) == Some(true))
         }
         "near" => {
             let owned_by = payload
@@ -1065,10 +1073,15 @@ async fn run_check(target: &CheckTarget, policy: &Policy) -> CheckResult {
     }
 
     let gates = derive_verification_gates_with_policy(target, &result, policy);
-    let route = result
+    let mut route = result
         .route
         .clone()
         .unwrap_or_else(|| derive_route_evidence(target, &result));
+    if is_delegated_model_check(target, &result) {
+        // No signed receipt ties a request to a server: the route gate says
+        // what was shown instead.
+        route.route_binding = "not-verified".to_string();
+    }
     let artifact_set_digest = stable_json_hash(
         &evidence_artifacts
             .iter()
@@ -1113,6 +1126,8 @@ async fn run_check(target: &CheckTarget, policy: &Policy) -> CheckResult {
         nvidia: result.nvidia,
         compose_hash_valid: result.compose_hash_valid,
         compose_hash_vs_tcb: result.compose_hash_vs_tcb,
+        dstack_report_data_bound: result.dstack_report_data_bound,
+        dstack_host_data_bound: result.dstack_host_data_bound,
         compose_manager_quote_verified: result.compose_manager_quote_verified,
         compose_manager_report_data_bound: result.compose_manager_report_data_bound,
         compose_manager_same_td: result.compose_manager_same_td,
@@ -1120,11 +1135,14 @@ async fn run_check(target: &CheckTarget, policy: &Policy) -> CheckResult {
         tls_fingerprint: result.tls_fingerprint,
         tls_matches: result.tls_matches,
         tls_endpoint: result.tls_endpoint,
+        gateway_quote_verified: result.gateway_quote_verified,
+        gateway_tls_bound: result.gateway_tls_bound,
         version: result.version,
         last_deploy_tag: result.last_deploy_tag,
         app_name: result.app_name,
         app_id: result.app_id,
         report_data_binds_signer: result.report_data_binds_signer,
+        channel_key_unproven: result.channel_key_unproven,
         report_data_binds_nonce: result.report_data_binds_nonce,
         compose_images: result.compose_images,
         compose_images_provenance: result.compose_images_provenance,
@@ -1171,6 +1189,7 @@ async fn run_check(target: &CheckTarget, policy: &Policy) -> CheckResult {
         e2ee_key_algo: result.e2ee_key_algo,
         tinfoil_direct_enclave: result.tinfoil_direct_enclave,
         delegated_admission: result.delegated_admission,
+        quotes_gateway: result.quotes_gateway,
         trust_tier,
         workload_reference: result.workload_reference,
         route,
@@ -1203,6 +1222,18 @@ fn gate(state: GateState, detail: impl Into<String>) -> VerificationGate {
         state,
         detail: Some(detail.into()),
     }
+}
+
+const SNP_TSME_OFF_NOTE: &str = "Host-wide memory encryption (AMD TSME) is off on this \
+    machine. That is an optional host setting: this VM's memory is still encrypted with its \
+    own SEV-SNP key, which the signed report proves, and neither AMD nor the provider \
+    requires TSME.";
+
+fn snp_tsme_off(result: &CheckOutput) -> bool {
+    [result.snp.as_ref(), result.backend_snp.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|snp| !snp.platform_tsme)
 }
 
 fn appraised_quote_present(result: &CheckOutput) -> bool {
@@ -1253,6 +1284,11 @@ fn tcb_out_of_date_reason(result: &CheckOutput) -> Option<String> {
                     .and_then(|snp| snp.tcb_out_of_date.as_deref())
             })
             .map(|reason| format!("Upstream enclave: {reason}"))
+    })
+    .or_else(|| {
+        let replica = admission_replica(result)?;
+        let reason = replica.tcb_out_of_date.as_deref()?;
+        Some(format!("Model server {}: {reason}", replica.host))
     })
 }
 
@@ -1322,6 +1358,22 @@ fn router_admission_denial_reason(
 }
 
 fn delegated_admission_detail(result: &CheckOutput) -> String {
+    if let Some(replica) = admission_replica(result) {
+        return format!(
+            "Verified on a directly attested replica: the attested router pins this model \
+             to Tinfoil config registry project `{}`. Tinfoil's gateway relayed, for replica \
+             host {}, a {} attestation that answers a nonce from this run and endorses a \
+             config of that project. Its launch measurement matches cvmimage runtime {} \
+             pinned by config {}; the quote binds that config's hash, the config is signed by \
+             Tinfoil's config registry and serves this model. The router chooses which \
+             replica serves a request.",
+            replica.project,
+            replica.host,
+            replica.platform,
+            replica.runtime_tag,
+            replica.config_name,
+        );
+    }
     let repo = result
         .delegated_admission
         .as_ref()
@@ -1331,6 +1383,86 @@ fn delegated_admission_detail(result: &CheckOutput) -> String {
         "Verified via attested router admission: the attested router only admits \
          enclaves matching a signed release of `{repo}`. The backend's measurement \
          was not observed directly."
+    )
+}
+
+fn admission_replica(result: &CheckOutput) -> Option<&crate::tinfoil_v3::ReplicaEvidence> {
+    result.delegated_admission.as_ref()?.replica.as_ref()
+}
+
+fn attested_replica_route<'a>(
+    target: &CheckTarget,
+    result: &'a CheckOutput,
+    admission_credited: bool,
+) -> Option<&'a crate::tinfoil_v3::ReplicaEvidence> {
+    let admission = result.delegated_admission.as_ref()?;
+    let probe_ok = target.check_type == "ppq"
+        || result
+            .route
+            .as_ref()
+            .is_some_and(|route| route.route_binding == "verified");
+    (admission_credited
+        && admission.replica_listed == Some(true)
+        && result.report_data_binds_signer == Some(true)
+        && result.e2ee_public_key.is_some()
+        && probe_ok)
+        .then_some(admission.replica.as_ref())
+        .flatten()
+}
+
+fn replica_route_detail(
+    target: &CheckTarget,
+    replica: &crate::tinfoil_v3::ReplicaEvidence,
+) -> String {
+    let scope = if target.check_type == "ppq" {
+        " This covers PPQ's private-mode client, which encrypts the request before PPQ \
+         relays it; it does not cover requests sent to PPQ unencrypted."
+    } else {
+        ""
+    };
+    format!(
+        "Clients can encrypt requests to a key held by the attested router. That router's own list \
+         of model servers, read over its attested TLS key, includes the attested replica {} \
+         with the same keys its hardware quote endorses. Which listed server answers a given \
+         request is not shown.{scope}",
+        replica.host,
+    )
+}
+
+fn replica_tcb_gap(admission: Option<&crate::tinfoil::RouterAdmission>) -> Option<String> {
+    let replica = admission?.replica.as_ref()?;
+    let reason = replica.tcb_not_proven.as_deref()?;
+    Some(format!("Model server {}: {reason}", replica.host))
+}
+
+fn replica_listing_gap(admission: Option<&crate::tinfoil::RouterAdmission>) -> Option<&str> {
+    let admission = admission?;
+    if admission.replica.is_none() {
+        return Some("no model server was attested in this run");
+    }
+    if admission.replica_listed == Some(true) {
+        return None;
+    }
+    Some(
+        admission
+            .replica_listing_gap
+            .as_deref()
+            .unwrap_or("the router's replica list was not checked"),
+    )
+}
+
+fn admission_provenance_gap(admission: Option<&crate::tinfoil::RouterAdmission>) -> Option<String> {
+    admission?.replica.as_ref()?.provenance_gap()
+}
+
+fn replica_provenance_detail(replica: &crate::tinfoil_v3::ReplicaEvidence) -> String {
+    format!(
+        "The replica's runtime manifest ({}) and its {} container image(s) carry verified \
+         GitHub Actions build provenance from tinfoilsh workflows. The config that pins them \
+         ({}) is signed by Tinfoil's config registry, not by a CI build.",
+        replica.runtime_tag,
+        replica.container_provenance.len(),
+        replica.config_name,
     )
 }
 
@@ -1371,9 +1503,28 @@ fn derive_workload_reference_with_policy(
         put("router_digest", result.release_digest.as_deref());
         put("router_source_commit", admission.router_commit.as_deref());
         put("model_repo", admission.model_repo.as_deref());
+        put("model_project", admission.model_project.as_deref());
         // Hashed before the model repository's newest release tag/digest are added: a new
         // release of that repository is not a workload change this run observed.
-        let digest = stable_json_hash(&("router-admission", &components));
+        let basis = if admission.replica.is_some() {
+            "router-pinned-replica"
+        } else {
+            "router-admission"
+        };
+        let digest = stable_json_hash(&(basis, &components));
+        if let Some(replica) = admission.replica.as_ref() {
+            for (key, value) in [
+                ("replica_host", replica.host.as_str()),
+                ("replica_config", replica.config_name.as_str()),
+                ("replica_config_digest", replica.config_digest.as_str()),
+                ("replica_runtime_tag", replica.runtime_tag.as_str()),
+                ("replica_launch_measurement", replica.launch_measurement.as_str()),
+            ] {
+                if !value.is_empty() {
+                    components.insert(key.to_string(), value.to_string());
+                }
+            }
+        }
         for (key, value) in [
             (
                 "model_repo_newest_signed_release_tag",
@@ -1389,7 +1540,7 @@ fn derive_workload_reference_with_policy(
             }
         }
         return Some(WorkloadReference {
-            basis: "router-admission".to_string(),
+            basis: basis.to_string(),
             digest,
             components,
         });
@@ -1427,6 +1578,19 @@ fn derive_workload_reference_with_policy(
             }
         }
         "provider-published"
+    } else if let Some((evidence, build)) = result
+        .maple
+        .as_ref()
+        .filter(|evidence| evidence.pcr0_pinned && evidence.document.authenticated())
+        .and_then(|evidence| Some((evidence, evidence.build.as_ref()?)))
+    {
+        for (index, key) in ["nitro_pcr0", "nitro_pcr1", "nitro_pcr2"].into_iter().enumerate() {
+            put(key, evidence.document.pcrs.get(&index).map(String::as_str));
+        }
+        digest_before_pins = Some(stable_json_hash(&("signed-release", &components)));
+        components.insert("source_commit".to_string(), build.source_commit.clone());
+        components.insert("build_workflow".to_string(), build.workflow.clone());
+        "signed-release"
     } else if result.sigstore_match == Some(true) {
         put("sigstore_repo", result.sigstore_repo.as_deref());
         put("sigstore_tag", result.sigstore_tag.as_deref());
@@ -1465,11 +1629,19 @@ fn derive_workload_reference_with_policy(
     })
 }
 
+const DIRECT_ATTESTED_ENDPOINT_BASIS: &str = "direct-attested-endpoint";
+
 fn self_route_verified(target: &CheckTarget, result: &CheckOutput) -> bool {
-    target
+    let declared = target
         .metadata
         .get("route_self")
-        .is_some_and(|value| value == "true")
+        .is_some_and(|value| value == "true");
+    let direct_enclave = result.tinfoil_direct_enclave == Some(true)
+        && result.route.as_ref().is_some_and(|route| {
+            route.route_binding == "verified"
+                && route.route_binding_basis.as_deref() == Some(DIRECT_ATTESTED_ENDPOINT_BASIS)
+        });
+    (declared || direct_enclave)
         && (result.tls_matches == Some(true)
             || (target.check_type == "maple"
                 && result
@@ -1533,7 +1705,13 @@ fn derive_verification_gates_with_policy(
     } else {
         result.tdx.is_some() || result.snp.is_some()
     };
-    let hardware = if hardware_verified {
+    let hardware = if hardware_verified && result.quotes_gateway == Some(true) {
+        gate(
+            GateState::Verified,
+            "Vendor-rooted hardware evidence was verified. By the report's own description it is a \
+             gateway's: the quote does not cover the machine that runs the model.",
+        )
+    } else if hardware_verified {
         gate(
             GateState::Verified,
             "Vendor-rooted hardware evidence was verified.",
@@ -1572,6 +1750,7 @@ fn derive_verification_gates_with_policy(
             .snp
             .as_ref()
             .and_then(|snp| snp.tcb_not_proven_reason.clone())
+            .or_else(|| replica_tcb_gap(result.delegated_admission.as_ref()))
     };
     let tcb = if target.check_type == "maple" {
         // PCR0 pinning against Maple's signed PCR history fails closed: evidence with an
@@ -1610,10 +1789,29 @@ fn derive_verification_gates_with_policy(
     } else if let Some(reason) = snp_tcb_not_proven {
         gate(GateState::NotProven, reason)
     } else if hardware_verified {
-        gate(
-            GateState::Verified,
-            "The quote passed the configured TCB policy.",
-        )
+        let passed = match result
+            .snp
+            .as_ref()
+            .filter(|_| result.privatemode_sdk.is_none())
+            .and_then(|snp| snp.tcb_endorsed_minimum.as_deref())
+        {
+            Some(basis) => {
+                format!("The quote passed the configured TCB policy. Basis: {basis}.")
+            }
+            None => "The quote passed the configured TCB policy.".to_string(),
+        };
+        let passed = match admission_replica(result)
+            .and_then(|replica| Some((&replica.host, replica.tcb_endorsed_minimum.as_deref()?)))
+        {
+            Some((host, basis)) => format!("{passed} Model server {host} passed on: {basis}."),
+            None => passed,
+        };
+        let detail = if snp_tsme_off(result) {
+            format!("{passed} {SNP_TSME_OFF_NOTE}")
+        } else {
+            passed
+        };
+        gate(GateState::Verified, detail)
     } else if matches!(
         result.hardware_evaluation,
         Some(HardwareEvaluation::NotEvaluated)
@@ -1660,7 +1858,13 @@ fn derive_verification_gates_with_policy(
         ),
     };
 
-    let channel = if result.tls_matches == Some(true)
+    let unproven_channel_key = result
+        .channel_key_unproven
+        .as_deref()
+        .filter(|_| result.report_data_binds_signer == Some(true));
+    let channel = if let Some(reason) = unproven_channel_key {
+        gate(GateState::NotProven, reason)
+    } else if result.tls_matches == Some(true)
         || (result.report_data_binds_signer == Some(true)
             && (result.signing_public_key.is_some() || result.e2ee_public_key.is_some()))
         || (target.check_type == "maple"
@@ -1676,7 +1880,12 @@ fn derive_verification_gates_with_policy(
     {
         gate(
             GateState::Verified,
-            "The application channel key is bound to attested evidence.",
+            if target.check_type == "chutes" {
+                "The quote covers the encryption key and names the workload that asked for it. \
+                 That name comes from a Chutes component the hardware measurements do not cover."
+            } else {
+                "The application channel key is bound to attested evidence."
+            },
         )
     } else if gateway_channel {
         gate(
@@ -1692,6 +1901,17 @@ fn derive_verification_gates_with_policy(
         gate(
             GateState::Failed,
             "The expected channel key binding failed.",
+        )
+    } else if result
+        .prem
+        .as_ref()
+        .and_then(|d| d.check("channel_binding"))
+        .is_some_and(|check| check.status == "not_exposed")
+    {
+        gate(
+            GateState::NotProven,
+            "Prem's evidence covers no encryption key. Its SDK (2.2.0) encrypts to a key from \
+             conf-engine.prem.io that it does not compare with this evidence.",
         )
     } else {
         gate(
@@ -1720,16 +1940,34 @@ fn derive_verification_gates_with_policy(
                 .privatemode_sdk
                 .as_ref()
                 .is_some_and(|e| e.workload_verified()));
-    let workload_failed = result.compose_hash_vs_tcb == Some(false)
+    let workload_failed = result.quoted_workload_mismatch
+        || result.compose_hash_vs_tcb == Some(false)
         || (result.compose_hash_vs_tcb != Some(true) && result.compose_hash_valid == Some(false))
         || result.sigstore_match == Some(false);
+    let maple_build = result
+        .maple
+        .as_ref()
+        .filter(|evidence| {
+            target.check_type == "maple"
+                && evidence.pcr0_pinned
+                && evidence.document.authenticated()
+        })
+        .and_then(|evidence| evidence.build.as_ref());
     let workload = if target.check_type == "confidentialai" {
         match result.c8s_pins.as_ref() {
             Some(pins) if pins.node_image_pinned() && pins.live_allowlist_matches_release != Some(false) => gate(
                 GateState::Verified,
                 format!(
-                    "The node image measurements (MRTD/RTMR1/RTMR2) match the Cosign-verified {} release bundle.",
-                    pins.release_tag
+                    "The node image measurements (MRTD/RTMR1/RTMR2) match the Cosign-verified {} release bundle.{}",
+                    pins.release_tag,
+                    if pins.live_allowlist_method
+                        == Some(crate::c8s::LiveAllowlistMethod::ReleaseBundleChecks)
+                        && pins.live_allowlist_matches_release == Some(true)
+                    {
+                        " The live allowlist names that bundle, every image it allows is named by it, and its components are the C8s component set it pins."
+                    } else {
+                        ""
+                    }
                 ),
             ),
             Some(pins) if pins.release_search_inconclusive() => gate(
@@ -1753,10 +1991,17 @@ fn derive_verification_gates_with_policy(
             ),
             Some(pins) if pins.live_allowlist_mismatch() => gate(
                 GateState::Failed,
-                format!(
-                    "The live allowlist is not the signed {} release's allowlist.json.",
-                    pins.release_tag
-                ),
+                if pins.bundle_names_allowlist {
+                    format!(
+                        "The live allowlist is not the signed {} release's allowlist.json.",
+                        pins.release_tag
+                    )
+                } else {
+                    format!(
+                        "The live allowlist names the signed {} release bundle but does not match it.",
+                        pins.release_tag
+                    )
+                },
             ),
             Some(pins) if pins.sigstore_verified == Some(false) => gate(
                 GateState::Failed,
@@ -1769,6 +2014,42 @@ fn derive_verification_gates_with_policy(
             None => gate(
                 GateState::NotProven,
                 "No expected workload measurement was verified.",
+            ),
+        }
+    } else if target.check_type == "prem" {
+        // MRSEAM and RTMR3 stay unpinned.
+        let row = |name| result.prem.as_ref().and_then(|d| d.check(name));
+        match row("workload_measurements") {
+            _ if row("gpu_count_commitment").is_some_and(|gpus| gpus.status == "failed") => gate(
+                GateState::Failed,
+                "The attested GPU count does not match the one the workload commits to.",
+            ),
+            Some(check) if check.status == "verified" => {
+                match (row("workload_model"), row("gpu_count_commitment")) {
+                    (Some(model), Some(gpus)) if model.status == "verified" => gate(
+                        if gpus.status == "verified" { GateState::Verified } else { GateState::NotProven },
+                        if gpus.status == "verified" {
+                            format!("{}. {}", check.reason, model.reason)
+                        } else {
+                            gpus.reason.clone()
+                        },
+                    ),
+                    (Some(model), _) if model.status != "verified" => {
+                        gate(GateState::NotProven, model.reason.clone())
+                    }
+                    _ => gate(
+                        GateState::NotProven,
+                        "The signed workload was not matched to the requested model and GPU count.",
+                    ),
+                }
+            }
+            Some(check) if check.status == "failed" => {
+                gate(GateState::Failed, check.reason.clone())
+            }
+            Some(check) => gate(GateState::NotProven, check.reason.clone()),
+            None => gate(
+                GateState::NotProven,
+                "No signed Trustbase workload measurement reference was verified.",
             ),
         }
     } else if workload_verified {
@@ -1785,6 +2066,8 @@ fn derive_verification_gates_with_policy(
             GateState::Failed,
             "Measured workload evidence did not match the expectation.",
         )
+    } else if let Some(build) = maple_build {
+        gate(GateState::Verified, maple_build_detail(build))
     } else if target.check_type == "maple"
         && result
             .maple
@@ -1801,9 +2084,16 @@ fn derive_verification_gates_with_policy(
             "The launch measurement matches the manifest the provider publishes, but no signed or monitor-held reference vouches for that manifest.",
         )
     } else if provider_reference_bound {
+        let basis = if result.snp.is_some() && result.tdx.is_none() {
+            "HOST_DATA-pinned mr-config"
+        } else {
+            "MRCONFIGID"
+        };
         gate(
             GateState::NotProven,
-            "The disclosed compose is bound to the quote (MRCONFIGID), but the reference is provider-published: no signed or monitor-held reference vouches for the compose or the guest image (MRTD, RTMR1-2).",
+            format!(
+                "The disclosed compose is bound to the quote ({basis}), but the reference is provider-published: no signed or monitor-held reference vouches for the compose or the guest image (MRTD, RTMR1-2)."
+            ),
         )
     } else {
         gate(
@@ -1816,10 +2106,13 @@ fn derive_verification_gates_with_policy(
         && result.sigstore_match == Some(true)
         && result.images_verified == Some(true)
         && !delegated_model_check)
-        || admission_credited;
+        || (admission_credited
+            && admission_provenance_gap(result.delegated_admission.as_ref()).is_none());
     let source_failed =
         result.sigstore_bundle_verified == Some(false) || result.sigstore_match == Some(false);
-    let source_provenance = if let Some(replay) = result.compose_files.as_ref() {
+    let source_provenance = if let Some(build) = maple_build {
+        gate(GateState::Verified, maple_build_detail(build))
+    } else if let Some(replay) = result.compose_files.as_ref() {
         let (signed, reviewed, uncovered) = result
             .compose_images_provenance
             .as_ref()
@@ -1925,7 +2218,9 @@ fn derive_verification_gates_with_policy(
             ),
         }
     } else if source_verified {
-        if admission_credited {
+        if let Some(replica) = admission_replica(result).filter(|_| admission_credited) {
+            gate(GateState::Verified, replica_provenance_detail(replica))
+        } else if admission_credited {
             gate(GateState::Verified, delegated_admission_detail(result))
         } else {
             gate(
@@ -1937,6 +2232,16 @@ fn derive_verification_gates_with_policy(
         gate(
             GateState::Failed,
             "Signed source/release provenance did not match.",
+        )
+    } else if let Some(gap) = admission_credited
+        .then(|| admission_provenance_gap(result.delegated_admission.as_ref()))
+        .flatten()
+    {
+        gate(
+            GateState::NotProven,
+            format!(
+                "This check verified the replica's workload but not build provenance: {gap}."
+            ),
         )
     } else {
         gate(
@@ -1956,12 +2261,29 @@ fn derive_verification_gates_with_policy(
             result.tls_matches == Some(true)
         };
     let route = if target.check_type == "confidentialai" {
-        // The operator signature on the routes manifest (the routes token) is not verified,
-        // so a match is a route pin, not a receipt.
+        let bound_by = |pins: &crate::c8s::C8sReleasePins| match pins.route_token_key_binding {
+            Some(crate::c8s::OperatorKeyBinding::TrustAuthority) => "the operator key the deployment's attested Trust Authority was launched to trust (its launch file names the key; the node's RTMR3 replays from the chain that key signs)",
+            _ => "the operator key the attested node was launched to trust (bound in RTMR3)",
+        };
         match result.c8s_pins.as_ref() {
+            Some(pins) if pins.route_pinned() && pins.route_token_verified == Some(false) => gate(
+                GateState::Failed,
+                format!(
+                    "The routes token signed by {} authorizes other bytes than the published routes manifest.",
+                    bound_by(pins)
+                ),
+            ),
+            Some(pins) if pins.route_pinned() && pins.route_token_verified == Some(true) => gate(
+                GateState::Verified,
+                format!(
+                    "The attested route digest equals the published routes manifest, which routes the pinned host to the pinned workload. The manifest was signed by {} (key SHA-256 {}); this does not identify who the operator is.",
+                    bound_by(pins),
+                    pins.route_token_operator_key_sha256.as_deref().unwrap_or("<unknown>")
+                ),
+            ),
             Some(pins) if pins.route_pinned() => gate(
                 GateState::Verified,
-                "The attested route digest equals the published routes manifest, which routes the pinned host to the pinned workload.",
+                "The attested route digest equals the published routes manifest, which routes the pinned host to the pinned workload. The operator signature on that manifest (the routes token) was not verified in this run.",
             ),
             Some(pins) if pins.route_failed() => gate(
                 GateState::Failed,
@@ -1980,6 +2302,18 @@ fn derive_verification_gates_with_policy(
         gate(
             GateState::Verified,
             "Direct attested endpoint, no storefront hop: the live channel key is bound to the quote.",
+        )
+    } else if let Some(replica) = attested_replica_route(target, result, admission_credited) {
+        gate(GateState::Verified, replica_route_detail(target, replica))
+    } else if let Some(gap) = replica_listing_gap(result.delegated_admission.as_ref()) {
+        gate(
+            GateState::NotProven,
+            format!("The route to an attested model server was not shown: {gap}."),
+        )
+    } else if is_delegated_model_check(target, result) {
+        gate(
+            GateState::NotProven,
+            "No route from the attested router to an attested model server was verified.",
         )
     } else if direct_tinfoil_route
         || result
@@ -2091,6 +2425,10 @@ fn derive_route_evidence(target: &CheckTarget, result: &CheckOutput) -> RouteEvi
             ));
         }
         "ppq" => {
+            route.upstream_model = result
+                .delegated_admission
+                .as_ref()
+                .and_then(|admission| admission.router_model.clone());
             let router_corroborated = result.sigstore_bundle_verified == Some(true)
                 && result.sigstore_match == Some(true);
             let backend_corroborated = result
@@ -2229,6 +2567,8 @@ struct CheckOutput {
     nvidia: Option<crate::nvidia::NvidiaVerificationResult>,
     compose_hash_valid: Option<bool>,
     compose_hash_vs_tcb: Option<bool>,
+    dstack_report_data_bound: Option<bool>,
+    dstack_host_data_bound: Option<bool>,
     compose_manager_quote_verified: Option<bool>,
     compose_manager_report_data_bound: Option<bool>,
     compose_manager_same_td: Option<bool>,
@@ -2236,11 +2576,15 @@ struct CheckOutput {
     tls_fingerprint: Option<String>,
     tls_matches: Option<bool>,
     tls_endpoint: Option<crate::tls::TlsEndpoint>,
+    gateway_quote_verified: Option<bool>,
+    gateway_tls_bound: Option<bool>,
     version: Option<String>,
     last_deploy_tag: Option<String>,
     app_name: Option<String>,
     app_id: Option<String>,
     report_data_binds_signer: Option<bool>,
+    channel_key_unproven: Option<String>,
+    quoted_workload_mismatch: bool,
     report_data_binds_nonce: Option<bool>,
     compose_images: Option<Vec<String>>,
     compose_images_provenance: Option<crate::ghattest::ComposeImagesProvenance>,
@@ -2289,6 +2633,7 @@ struct CheckOutput {
     tinfoil_direct_enclave: Option<bool>,
 
     delegated_admission: Option<crate::tinfoil::RouterAdmission>,
+    quotes_gateway: Option<bool>,
     route: Option<RouteEvidence>,
     workload_reference: Option<WorkloadReference>,
 }
@@ -2304,6 +2649,8 @@ impl CheckOutput {
             nvidia: None,
             compose_hash_valid: None,
             compose_hash_vs_tcb: None,
+            dstack_report_data_bound: None,
+            dstack_host_data_bound: None,
             compose_manager_quote_verified: None,
             compose_manager_report_data_bound: None,
             compose_manager_same_td: None,
@@ -2311,11 +2658,15 @@ impl CheckOutput {
             tls_fingerprint: None,
             tls_matches: None,
             tls_endpoint: None,
+            gateway_quote_verified: None,
+            gateway_tls_bound: None,
             version: None,
             last_deploy_tag: None,
             app_name: None,
             app_id: None,
             report_data_binds_signer: None,
+            quoted_workload_mismatch: false,
+            channel_key_unproven: None,
             report_data_binds_nonce: None,
             compose_images: None,
             compose_images_provenance: None,
@@ -2363,6 +2714,7 @@ impl CheckOutput {
             e2ee_key_algo: None,
             tinfoil_direct_enclave: None,
             delegated_admission: None,
+            quotes_gateway: None,
             route: None,
             workload_reference: None,
         }
@@ -2603,39 +2955,60 @@ async fn run_tinfoil_direct_enclave_check(
 ) -> CheckOutput {
     let source_url = format!("https://{host}/.well-known/tinfoil-attestation");
     match crate::tinfoil::verify_direct_enclave_model(model, host, api_key, policy, repo).await {
-        Ok(result) => {
-            let route = tinfoil_direct_enclave_route_evidence(&result);
-            let (status, error) = tinfoil_direct_enclave_status(&result, repo, no_policy_reason);
-            let tls_fingerprint = result
-                .probe_tls_fingerprint
-                .clone()
-                .or_else(|| result.enclave.tls_fingerprint.clone());
-
-            CheckOutput {
-                status: status.clone(),
-                error,
-                source_url: Some(source_url),
-                tdx: result.enclave.tdx,
-                snp: result.enclave.snp,
-                tls_fingerprint,
-                tls_matches: result.probe_tls_matches_report,
-                tls_endpoint: result.enclave.tls_endpoint,
-                version: result.enclave.version,
-                sigstore_match: result.enclave.sigstore_match,
-                sigstore_bundle_verified: result.enclave.sigstore_bundle_verified,
-                sigstore_tag: result.enclave.sigstore_tag,
-                release_digest: result.enclave.release_digest,
-                sigstore_repo: repo.map(str::to_string),
-                config_images: result.enclave.config_images,
-                images_verified: result.enclave.images_verified,
-                backend_host: Some(result.host.clone()),
-                route: Some(route),
-                tinfoil_direct_enclave: Some(true),
-                ..CheckOutput::ok(&status)
-            }
-        }
+        Ok(result) => tinfoil_direct_enclave_output(result, repo, no_policy_reason, source_url),
         Err(e) => CheckOutput::err(e),
     }
+}
+
+fn tinfoil_direct_enclave_output(
+    result: crate::tinfoil::TinfoilDirectEnclaveResult,
+    repo: Option<&str>,
+    no_policy_reason: Option<&str>,
+    source_url: String,
+) -> CheckOutput {
+    let route = tinfoil_direct_enclave_route_evidence(&result);
+    let (status, error) = tinfoil_direct_enclave_status(&result, repo, no_policy_reason);
+    let tls_fingerprint = result
+        .probe_tls_fingerprint
+        .clone()
+        .or_else(|| result.enclave.tls_fingerprint.clone());
+    let tls_matches = result
+        .probe_tls_matches_report
+        .or_else(|| tinfoil_direct_enclave_free_tls_bound(&result).then_some(true));
+
+    CheckOutput {
+        status: status.clone(),
+        error,
+        source_url: Some(source_url),
+        tdx: result.enclave.tdx,
+        snp: result.enclave.snp,
+        tls_fingerprint,
+        tls_matches,
+        tls_endpoint: result.enclave.tls_endpoint,
+        version: result.enclave.version,
+        sigstore_match: result.enclave.sigstore_match,
+        sigstore_bundle_verified: result.enclave.sigstore_bundle_verified,
+        sigstore_tag: result.enclave.sigstore_tag,
+        release_digest: result.enclave.release_digest,
+        sigstore_repo: repo.map(str::to_string),
+        config_images: result.enclave.config_images,
+        images_verified: result.enclave.images_verified,
+        backend_host: Some(result.host.clone()),
+        route: Some(route),
+        tinfoil_direct_enclave: Some(true),
+        ..CheckOutput::ok(&status)
+    }
+}
+
+/// Any probe attempt makes the probe's own connection the evidence, so the free capture
+/// counts only when none ran.
+fn tinfoil_direct_enclave_free_tls_bound(
+    result: &crate::tinfoil::TinfoilDirectEnclaveResult,
+) -> bool {
+    result.inference_served.is_none()
+        && result.inference_error.is_none()
+        && result.probe_tls_matches_report.is_none()
+        && result.enclave.tls_matches_attested_key == Some(true)
 }
 
 fn tinfoil_direct_enclave_route_evidence(
@@ -2644,17 +3017,21 @@ fn tinfoil_direct_enclave_route_evidence(
     let enclave_verified = result.enclave.tdx.is_some() || result.enclave.snp.is_some();
     // A hardware report plus plain HTTPS does not prove the attested enclave served the
     // request; only a probe connection whose TLS key matches the quote-bound key does.
-    let route_binding = if enclave_verified
+    let probe_bound = enclave_verified
         && result.inference_served == Some(true)
-        && result.probe_tls_matches_report == Some(true)
-    {
+        && result.probe_tls_matches_report == Some(true);
+    // With no probe, a dedicated enclave host has no storefront hop: the quote-bound key of its
+    // attestation connection is the route, recorded with its own basis (not request-bound).
+    let self_bound =
+        !probe_bound && enclave_verified && tinfoil_direct_enclave_free_tls_bound(result);
+    let route_binding = if probe_bound || self_bound {
         "verified"
     } else {
         "not-verified"
     };
     RouteEvidence {
         route_binding: route_binding.to_string(),
-        route_binding_basis: None,
+        route_binding_basis: self_bound.then(|| DIRECT_ATTESTED_ENDPOINT_BASIS.to_string()),
         router: None,
         workload_operator: Some(route_party(
             "tinfoil",
@@ -2954,6 +3331,24 @@ fn tinfoil_route_failure_reasons_with_admission(
             failures.push(VerificationFailure::incomplete(reason));
         }
     }
+    if let Some(gap) = admission_credited
+        .then(|| admission_provenance_gap(result.admission.as_ref()))
+        .flatten()
+    {
+        failures.push(VerificationFailure::incomplete(format!(
+            "Source provenance not verified for the attested replica: {gap}"
+        )));
+    }
+    let gap = replica_listing_gap(result.admission.as_ref())
+        .or_else(|| result.admission.is_none().then_some("router admission was not checked"));
+    if let Some(gap) = gap {
+        failures.push(VerificationFailure::incomplete(format!(
+            "Route to an attested model server not shown: {gap}"
+        )));
+    }
+    if let Some(gap) = replica_tcb_gap(result.admission.as_ref()) {
+        failures.push(VerificationFailure::incomplete(gap));
+    }
 
     failures
 }
@@ -2990,8 +3385,129 @@ async fn run_near_check(target: &CheckTarget, policy: &Policy) -> CheckOutput {
     };
     let api_key = target.metadata.get("api_key").map(String::as_str);
     match crate::venice::verify_near(model, api_key, policy).await {
-        Ok(r) => CheckOutput::from_dstack(r),
+        Ok(verification) => near_check_output(verification),
         Err(e) => CheckOutput::routed_err(e),
+    }
+}
+
+fn near_candidate_severity(outcome: &crate::venice::NearCandidateOutcome) -> u32 {
+    match &outcome.result {
+        Err(_) => 3,
+        Ok(result) => {
+            let failures = if result.chutes_format {
+                redpill_chutes_failure_reasons(result)
+            } else {
+                dstack_failure_reasons(result)
+            };
+            let (status, _) = status_from_failures(failures);
+            match status.as_str() {
+                "failed" => 2,
+                "partial" => 1,
+                _ => 0,
+            }
+        }
+    }
+}
+
+fn near_candidate_label(outcome: &crate::venice::NearCandidateOutcome) -> String {
+    match &outcome.instance_id {
+        Some(instance) => format!(
+            "NEAR model attestation candidate {} (instance {})",
+            outcome.index, instance
+        ),
+        None => format!("NEAR model attestation candidate {}", outcome.index),
+    }
+}
+
+fn near_check_output(verification: crate::venice::NearModelVerification) -> CheckOutput {
+    let crate::venice::NearModelVerification {
+        mut candidates,
+        gateway,
+    } = verification;
+
+    // Ties keep report order (first wins).
+    let channel_gap = |outcome: &crate::venice::NearCandidateOutcome| {
+        outcome.result.as_ref().is_ok_and(|result| {
+            result.report_data_binds_signer != Some(true) || result.channel_key_unproven.is_some()
+        })
+    };
+    let worst_index = candidates
+        .iter()
+        .enumerate()
+        .max_by(|(left_i, left), (right_i, right)| {
+            near_candidate_severity(left)
+                .cmp(&near_candidate_severity(right))
+                .then(channel_gap(left).cmp(&channel_gap(right)))
+                .then(right_i.cmp(left_i))
+        })
+        .map(|(index, _)| index)
+        .expect("near report normalization produced at least one candidate");
+    let worst = candidates.swap_remove(worst_index);
+    let label = near_candidate_label(&worst);
+
+    let mut output = match worst.result {
+        Err(e) => {
+            let error_text = e.to_string();
+            let mut output = CheckOutput::routed_err(e);
+            output.error = Some(format!("{label}: {error_text}"));
+            output
+        }
+        Ok(result) => {
+            let mut output = CheckOutput::from_dstack(result);
+            if output.status == "failed" {
+                output.error = output.error.map(|error| format!("{label}: {error}"));
+            }
+            output
+        }
+    };
+
+    if let Some(gateway) = gateway.as_ref() {
+        near_apply_gateway_semantics(&mut output, gateway);
+    }
+    output
+}
+
+/// A rejected gateway quote or a binding/fingerprint mismatch fails the check: the reporting
+/// connection is not proven to be the attested gateway. Missing evidence is only incomplete.
+fn near_apply_gateway_semantics(
+    output: &mut CheckOutput,
+    gateway: &crate::venice::NearGatewayVerification,
+) {
+    output.gateway_quote_verified = gateway.quote_verified;
+    output.gateway_tls_bound = gateway.tls_bound;
+
+    if gateway.quote_verified == Some(false) || gateway.tls_bound == Some(false) {
+        let reason = gateway.rejection_reason.as_deref().unwrap_or(
+            if gateway.tls_bound == Some(false) {
+                "the TLS certificate of the connection that returned the report \
+                 is not the one the gateway attestation binds (tls_cert_fingerprint)"
+            } else {
+                "the gateway attestation did not verify"
+            },
+        );
+        let detail = format!("NEAR gateway verification failed: {reason}");
+        output.status = "failed".to_string();
+        output.error = Some(match output.error.take() {
+            Some(existing) => format!("{detail}; {existing}"),
+            None => detail,
+        });
+        return;
+    }
+
+    if let Some(reason) = gateway.not_evaluated_reason.as_deref() {
+        match output.status.as_str() {
+            "verified" => {
+                output.status = "partial".to_string();
+                output.error = Some(format!("Evidence incomplete: {reason}"));
+            }
+            "partial" => {
+                output.error = Some(match output.error.take() {
+                    Some(existing) => format!("{existing}; {reason}"),
+                    None => format!("Evidence incomplete: {reason}"),
+                });
+            }
+            _ => {}
+        }
     }
 }
 
@@ -3012,6 +3528,7 @@ impl CheckOutput {
             status: status.clone(),
             error,
             tdx: r.tdx,
+            snp: r.snp,
             nvidia: r.nvidia,
             compose_hash_valid: if is_chutes {
                 None
@@ -3019,6 +3536,8 @@ impl CheckOutput {
                 r.compose_hash_valid
             },
             compose_hash_vs_tcb: r.compose_hash_vs_tcb,
+            dstack_report_data_bound: r.dstack_report_data_bound,
+            dstack_host_data_bound: r.dstack_host_data_bound,
             compose_manager_quote_verified: r.compose_manager_quote_verified,
             compose_manager_report_data_bound: r.compose_manager_report_data_bound,
             compose_manager_same_td: r.compose_manager_same_td,
@@ -3030,6 +3549,7 @@ impl CheckOutput {
             app_name: r.app_name,
             app_id: r.app_id,
             report_data_binds_signer: r.report_data_binds_signer,
+            channel_key_unproven: r.channel_key_unproven,
             report_data_binds_nonce: r.report_data_binds_nonce,
             compose_images: r.compose_images,
             rtmr0: r.rtmr0,
@@ -3060,6 +3580,7 @@ impl CheckOutput {
             e2ee_public_key: r.e2ee_public_key,
             e2ee_key_algo: r.e2ee_key_algo,
             route: Some(route),
+            quotes_gateway: r.quotes_gateway.then_some(true),
             ..Self::ok(&status)
         }
     }
@@ -3340,8 +3861,20 @@ fn tinfoil_status(
 fn dstack_failure_reasons(r: &crate::venice::DstackVerificationResult) -> Vec<VerificationFailure> {
     let mut failures = Vec::new();
 
-    if r.tdx.is_none() {
+    if r.tdx.is_none() && r.snp.is_none() {
         failures.push(VerificationFailure::critical("TDX quote was not verified"));
+    }
+    if r.snp.is_some() {
+        require_true(
+            &mut failures,
+            r.dstack_report_data_bound,
+            "dstack SNP stack report_data binding",
+        );
+        require_true(
+            &mut failures,
+            r.dstack_host_data_bound,
+            "dstack SNP HOST_DATA (mr-config) binding",
+        );
     }
     if r.compose_hash_vs_tcb == Some(true) {
         // The TCB-bound compose hash is bound into the quote via RTMRs. The legacy actions
@@ -3396,7 +3929,9 @@ fn dstack_failure_reasons(r: &crate::venice::DstackVerificationResult) -> Vec<Ve
             "Selected ACI channel signer binding",
         );
     } else {
-        require_true(
+        // An undecidable binding (no key type, no address) is a gap; only a
+        // proven mismatch fails.
+        require_signed_provenance(
             &mut failures,
             r.report_data_binds_signer,
             "Report-data signer binding",
@@ -3475,6 +4010,13 @@ fn redpill_chutes_failure_reasons(
             "NVIDIA GPU evidence verification",
         );
     }
+    if let Some(reason) = r
+        .channel_key_unproven
+        .as_ref()
+        .filter(|_| r.report_data_binds_signer == Some(true))
+    {
+        failures.push(VerificationFailure::incomplete(reason.clone()));
+    }
     require_pinned_images(&mut failures, r.images_verified, r.compose_images.as_ref());
     failures.push(VerificationFailure::incomplete(
         "No quote-bound signed workload/source provenance was verified",
@@ -3536,11 +4078,13 @@ struct ChutesEvidenceItem {
     gpu_evidence: Vec<serde_json::Value>,
     instance_id: String,
     certificate: Option<String>,
+    #[serde(flatten)]
+    bound: ChutesQuoteBoundEvidence,
 }
 
 fn chutes_evidence_nonce() -> String {
     let mut nonce = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     hex::encode(nonce)
 }
 
@@ -3620,6 +4164,33 @@ pub(crate) async fn verify_chutes_gpu_evidence(
     }
 }
 
+struct ChutesBoundWorkloadCheck<'a> {
+    bound: &'a ChutesWorkload,
+    chute_id: &'a str,
+    instance_config_id: Option<&'a str>,
+    declared_image_digest: Option<&'a str>,
+}
+
+fn chutes_workload_mismatch(
+    bound: &ChutesWorkload,
+    chute_id: &str,
+    listed_config_id: Option<&str>,
+) -> Option<String> {
+    if bound.chute_id != chute_id {
+        return Some(format!(
+            "The quote was taken for chute {}, not this chute ({chute_id})",
+            bound.chute_id
+        ));
+    }
+    listed_config_id
+        .filter(|listed| bound.config_id != *listed)
+        .map(|listed| {
+            format!(
+                "The quote was taken for launch config {}, not the one listed for this instance ({listed})",
+                bound.config_id
+            )
+        })
+}
 
 fn chutes_failure_reasons(
     binds: bool,
@@ -3627,6 +4198,7 @@ fn chutes_failure_reasons(
     nvidia_verified: bool,
     images_verified: Option<bool>,
     config_images: Option<&Vec<String>>,
+    workload: Option<ChutesBoundWorkloadCheck<'_>>,
 ) -> Vec<VerificationFailure> {
     let mut failures = Vec::new();
     require_true(
@@ -3647,9 +4219,35 @@ fn chutes_failure_reasons(
         );
     }
     require_pinned_images(&mut failures, images_verified, config_images);
-    failures.push(VerificationFailure::incomplete(
-        "The provider-declared image digest is not cryptographically bound to the workload quote",
-    ));
+    match workload {
+        Some(check)
+            if chutes_workload_mismatch(check.bound, check.chute_id, check.instance_config_id)
+                .is_some() =>
+        {
+            failures.extend(
+                chutes_workload_mismatch(check.bound, check.chute_id, check.instance_config_id)
+                    .map(VerificationFailure::critical),
+            )
+        }
+        Some(check) => match check.declared_image_digest {
+            Some(declared) if declared.eq_ignore_ascii_case(&check.bound.image_digest) => {
+                failures.push(VerificationFailure::incomplete(
+                    "The quote binds the chute's declared image digest; this check does not verify that image's build provenance",
+                ))
+            }
+            Some(declared) => failures.push(VerificationFailure::incomplete(format!(
+                "The quote-bound image digest {} is not the chute's declared image digest {declared}",
+                check.bound.image_digest
+            ))),
+            None => failures.push(VerificationFailure::incomplete(format!(
+                "The quote binds image digest {}; the chute list gave no declared image digest to compare it with",
+                check.bound.image_digest
+            ))),
+        },
+        None => failures.push(VerificationFailure::incomplete(
+            "The provider-declared image digest is not cryptographically bound to the workload quote",
+        )),
+    }
     failures
 }
 
@@ -3931,9 +4529,15 @@ async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput 
         Ok(resp) => {
             let status =
                 record_http_error_response(resp, &e2e_url, "provider-http-error-response").await;
+            let error = if status.as_u16() == 404 {
+                "Chutes has no running instance for this chute (E2E instances returned HTTP 404)"
+                    .to_string()
+            } else {
+                format!("Chutes E2E instances returned HTTP {}", status)
+            };
             return CheckOutput {
                 status: "unreachable".into(),
-                error: Some(format!("Chutes E2E instances returned HTTP {}", status)),
+                error: Some(error),
                 source_url: Some(e2e_url),
                 ..CheckOutput::ok("unreachable")
             };
@@ -3948,10 +4552,16 @@ async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput 
         }
     };
 
-    let pubkeys: HashMap<&str, &str> = e2e
+    // One record per instance id: the key and the launch config must come from
+    // the same one.
+    let listed_instances: HashMap<&str, _> = e2e
         .instances
         .iter()
-        .map(|instance| (instance.instance_id.as_str(), instance.e2e_pubkey.as_str()))
+        .map(|instance| (instance.instance_id.as_str(), instance))
+        .collect();
+    let pubkeys: HashMap<&str, &str> = listed_instances
+        .iter()
+        .map(|(id, instance)| (*id, instance.e2e_pubkey.as_str()))
         .collect();
     if pubkeys.is_empty() {
         return CheckOutput {
@@ -4056,7 +4666,23 @@ async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput 
             return CheckOutput::err(e).with_evidence_attempts(evidence_attempts);
         }
     };
-    let binds = chutes_report_data_binds_key_and_nonce(&tdx, &nonce, e2e_pubkey);
+    let binds = item.bound.binds(&tdx, &nonce, e2e_pubkey);
+    let channel_key_unproven = binds
+        .then(|| item.bound.channel_key_unproven(&tdx, &policy.chutes))
+        .flatten();
+    // On an image that does not name its caller, whoever asked for the quote
+    // chose the workload it appears to cover.
+    let bound_workload = item
+        .bound
+        .workload
+        .as_ref()
+        .filter(|_| binds && channel_key_unproven.is_none());
+    let listed_config_id = listed_instances
+        .get(item.instance_id.as_str())
+        .and_then(|instance| instance.config_id.as_deref());
+    let quoted_workload_mismatch = bound_workload.is_some_and(|bound| {
+        chutes_workload_mismatch(bound, &chute.chute_id, listed_config_id).is_some()
+    });
     let has_gpu_evidence = !item.gpu_evidence.is_empty();
     let expected_report_data = chutes_expected_report_data(&nonce, e2e_pubkey);
     let nvidia = verify_chutes_gpu_evidence(
@@ -4066,14 +4692,47 @@ async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput 
     )
     .await;
     let (config_images, images_verified) = verify_chutes_image_provenance(&client, &chute).await;
-    let failures = chutes_failure_reasons(
+    let mut failures = chutes_failure_reasons(
         binds,
         has_gpu_evidence,
         nvidia.is_some(),
         images_verified,
         config_images.as_ref(),
+        bound_workload.map(|bound| ChutesBoundWorkloadCheck {
+            bound,
+            chute_id: &chute.chute_id,
+            instance_config_id: listed_config_id,
+            declared_image_digest: chute
+                .image
+                .as_ref()
+                .and_then(|image| image.digest.as_deref()),
+        }),
     );
+    if let Some(reason) = channel_key_unproven.as_ref().filter(|_| binds) {
+        failures.push(VerificationFailure::incomplete(reason.clone()));
+    }
     let (status, error) = status_from_failures(failures);
+    let vm_version = policy
+        .chutes
+        .workload_vm_image(&tdx)
+        .map_or("not-reviewed", |image| image.version.as_str());
+    let mut manifest_workloads = vec![
+        format!("chute:{}", chute.name),
+        format!("sek8s-vm-image:{vm_version}"),
+        format!("instance:{}", item.instance_id),
+        format!(
+            "quote-binding:{}",
+            match (&item.bound.nvswitch_evidence_raw, &item.bound.workload) {
+                (None, _) => "nonce-e2e-key",
+                (Some(_), None) => "nonce-e2e-key-evidence",
+                (Some(_), Some(_)) => "nonce-e2e-key-evidence-workload",
+            }
+        ),
+    ];
+    if let Some(bound) = bound_workload {
+        manifest_workloads.push(format!("quote-bound-image-digest:{}", bound.image_digest));
+        manifest_workloads.push(format!("quote-bound-config-id:{}", bound.config_id));
+    }
 
     CheckOutput {
         status: status.clone(),
@@ -4084,13 +4743,13 @@ async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput 
         nvidia,
         images_verified,
         report_data_binds_signer: Some(binds),
+        channel_key_unproven,
+        quoted_workload_mismatch,
         report_data_binds_nonce: Some(binds),
         e2ee_public_key: (!e2e_pubkey.is_empty()).then(|| e2e_pubkey.to_string()),
         e2ee_key_algo: (!e2e_pubkey.is_empty()).then(|| "ML-KEM-768".to_string()),
         config_images,
-        manifest_workloads: Some(vec![
-            format!("chute:{}", chute.name),
-            format!("instance:{}", item.instance_id),
+        manifest_workloads: Some(manifest_workloads.into_iter().chain([
             format!("certificate-present:{}", item.certificate.is_some()),
             format!("gpu-evidence-count:{}", item.gpu_evidence.len()),
             format!(
@@ -4139,7 +4798,7 @@ async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput 
                     .and_then(|image| image.chutes_version.as_deref())
                     .unwrap_or("not-shown")
             ),
-        ]),
+        ]).collect()),
         ..CheckOutput::ok(&status)
     }
 }
@@ -4226,6 +4885,9 @@ fn ppq_failure_reasons_with_admission(
     {
         failures.push(VerificationFailure::incomplete(reason));
     }
+    if let Some(gap) = replica_tcb_gap(result.admission.as_ref()) {
+        failures.push(VerificationFailure::incomplete(gap));
+    }
     require_signed_provenance(
         &mut failures,
         result.sigstore_bundle_verified,
@@ -4273,6 +4935,14 @@ fn ppq_failure_reasons_with_admission(
             failures.push(VerificationFailure::incomplete(reason));
         }
     }
+    if let Some(gap) = admission_credited
+        .then(|| admission_provenance_gap(result.admission.as_ref()))
+        .flatten()
+    {
+        failures.push(VerificationFailure::incomplete(format!(
+            "Source provenance not verified for the attested replica: {gap}"
+        )));
+    }
     if result.router_key_mismatch {
         // PPQ's copy of the router attestation can lag a redeploy, so a stale bundle is
         // incomplete, not critical.
@@ -4284,9 +4954,19 @@ fn ppq_failure_reasons_with_admission(
             "PPQ certificate domain metadata is not authenticated by a trusted certificate chain",
         ));
     }
-    failures.push(VerificationFailure::incomplete(
-        "No request-bound PPQ router-to-model-backend receipt was verified",
-    ));
+    let replica_listed = result
+        .admission
+        .as_ref()
+        .is_some_and(|admission| admission.replica.is_some() && admission.replica_listed == Some(true));
+    if !(admission_credited && replica_listed) {
+        failures.push(VerificationFailure::incomplete(
+            match replica_listing_gap(result.admission.as_ref()) {
+                Some(gap) => format!("Route to an attested model server not shown: {gap}"),
+                None => "No route from the PPQ router to an attested model server was verified"
+                    .to_string(),
+            },
+        ));
+    }
     failures
 }
 
@@ -4320,14 +5000,9 @@ fn maple_failure_reasons(evidence: &crate::maple::MapleEvidence) -> Vec<Verifica
     }
     match evidence.session.as_ref() {
         Some(session) => {
-            if !session.attestation.cert_chain_verified || !session.attestation.signature_verified {
+            if !session.attestation.authenticated() {
                 failures.push(VerificationFailure::critical(
-                    "Maple Transport V2 session document signature or certificate chain did not verify",
-                ));
-            }
-            if !evidence.session_pcr0_pinned {
-                failures.push(VerificationFailure::critical(
-                    "Maple Transport V2 session document PCR0 is not pinned by the signed production PCR history",
+                    "Maple Transport V2 session document signature or certificate chain is invalid",
                 ));
             }
             if !session.attestation.nonce_verified {
@@ -4357,13 +5032,39 @@ fn maple_failure_reasons(evidence: &crate::maple::MapleEvidence) -> Vec<Verifica
             ));
         }
     }
-    if failures.is_empty() {
-        failures.push(VerificationFailure::incomplete(
-            "Maple workload provenance beyond the signed PCR0 history is not verified",
-        ));
+    if let Some(session) = evidence.session.as_ref() {
+        match crate::maple::same_build(&session.attestation, result) {
+            Some(true) => {}
+            Some(false) => failures.push(VerificationFailure::critical(
+                "Maple Transport V2 session was attested by a different enclave build than the public document",
+            )),
+            None => failures.push(VerificationFailure::incomplete(
+                "Maple's documents do not both show authenticated PCR0-2 values, so the session was not tied to the pinned build",
+            )),
+        }
+    }
+    if evidence.build.is_none() {
+        failures.push(VerificationFailure::incomplete(format!(
+            "Maple build provenance was not verified: {}",
+            evidence.build_gap.as_deref().unwrap_or("no reason recorded"),
+        )));
     }
 
     failures
+}
+
+fn maple_build_detail(build: &crate::ghattest::AttestationProvenance) -> String {
+    let runner = match build.runner_environment.as_deref() {
+        Some("github-hosted") => "",
+        Some(_) => " The build ran on a machine not hosted by GitHub, so it also rests on that machine.",
+        None => " The record does not say what kind of machine ran the build.",
+    };
+    format!(
+        "The running enclave's PCR0-2 are the ones in a build record that GitHub's signing \
+         identity for {} issued for source commit {}.{runner} The source includes a prebuilt \
+         program (continuum-proxy) whose own source is not shown.",
+        build.workflow, build.source_commit
+    )
 }
 
 async fn run_maple_check(_target: &CheckTarget) -> CheckOutput {
@@ -4377,11 +5078,14 @@ async fn run_maple_check(_target: &CheckTarget) -> CheckOutput {
     let history = crate::maple::fetch_pcr_prod_history()
         .await
         .map_err(|e| format!("signed production PCR history unavailable: {e}"));
-    let pin = |pcr0: Option<&String>| -> Result<(), String> {
-        let pcr0 = pcr0.ok_or("attestation document did not include PCR0")?;
-        crate::maple::verify_pcr0_against_history(history.as_ref().map_err(Clone::clone)?, pcr0)
-    };
-    let (pcr0_pinned, pcr0_pin_reason) = match pin(document.pcrs.get(&0)) {
+    let pinned = history.and_then(|history| {
+        let pcr0 = document
+            .pcrs
+            .get(&0)
+            .ok_or("attestation document did not include PCR0")?;
+        crate::maple::verify_pcr0_against_history(&history, pcr0)
+    });
+    let (pcr0_pinned, pcr0_pin_reason) = match pinned {
         Ok(()) => (true, None),
         Err(reason) => (false, Some(reason)),
     };
@@ -4393,18 +5097,22 @@ async fn run_maple_check(_target: &CheckTarget) -> CheckOutput {
             None
         }
     };
-    // The session document is a second attestation: without its own pin, any Nitro enclave
-    // could answer the handshake.
-    let session_pcr0_pinned = session
-        .as_ref()
-        .is_some_and(|session| pin(session.attestation.pcrs.get(&0)).is_ok());
+    let build = match crate::ghattest::GithubAttestationApi::new() {
+        Ok(api) => crate::maple::verify_build(&document, &api).await,
+        Err(e) => Err(e.to_string()),
+    };
+    let (build, build_gap) = match build {
+        Ok(build) => (Some(build), None),
+        Err(reason) => (None, Some(reason)),
+    };
 
     let evidence = crate::maple::MapleEvidence {
         document,
         pcr0_pinned,
         pcr0_pin_reason,
         session,
-        session_pcr0_pinned,
+        build,
+        build_gap,
     };
     let (status, error) = status_from_failures(maple_failure_reasons(&evidence));
 
@@ -4423,7 +5131,7 @@ async fn run_maple_check(_target: &CheckTarget) -> CheckOutput {
             })
             .flatten(),
         e2ee_key_algo: evidence.session_verified().then(|| "x25519".to_string()),
-        report_data_binds_signer: Some(evidence.session_verified()),
+        report_data_binds_signer: evidence.session_binding(),
         report_data_binds_nonce: Some(evidence.document.nonce_verified),
         ..CheckOutput::ok(&status)
     }
@@ -4441,12 +5149,39 @@ async fn run_confidentialai_check(target: &CheckTarget, policy: &Policy) -> Chec
         Err(e) => return CheckOutput::err(e),
     };
     let receipt = &result.receipt;
-    let mut failures: Vec<VerificationFailure> = receipt
-        .errors
+    let mut pins = crate::c8s::verify_release_pins(origin, receipt, &policy.confidentialai, &policy.tdx).await;
+    let failures = confidentialai_failures(&receipt.errors, &mut pins);
+    let (status, error) = status_from_failures(failures);
+
+    CheckOutput {
+        status: status.clone(),
+        error,
+        source_url: Some(result.source_url.clone()),
+        tdx: receipt.tdx.clone(),
+        version: result.generation.clone(),
+        tls_fingerprint: result.observed_tls_leaf_sha256.clone(),
+        tls_matches: Some(result.tls_leaf_bound),
+        report_data_binds_nonce: Some(receipt.nonce_echo && receipt.transcript_binds_report_data),
+        report_data_binds_signer: Some(
+            receipt.identity_proof_verified
+                && receipt.cert_fingerprints_match
+                && receipt.leaf_signed_by_ca,
+        ),
+        signing_public_key: receipt.leaf_spki_sha256.clone(),
+        signing_algo: Some("ecdsa-sha384".to_string()),
+        c8s_pins: Some(pins),
+        ..CheckOutput::ok(&status)
+    }
+}
+
+fn confidentialai_failures(
+    receipt_errors: &[String],
+    pins: &mut crate::c8s::C8sReleasePins,
+) -> Vec<VerificationFailure> {
+    let mut failures: Vec<VerificationFailure> = receipt_errors
         .iter()
         .map(|error| VerificationFailure::critical(format!("front-door: {error}")))
         .collect();
-    let mut pins = crate::c8s::verify_release_pins(origin, receipt, &policy.confidentialai).await;
     let tag = pins.release_tag.clone();
     if pins.release_search_inconclusive() {
         failures.push(VerificationFailure::incomplete(format!(
@@ -4469,10 +5204,10 @@ async fn run_confidentialai_check(target: &CheckTarget, policy: &Policy) -> Chec
         if pins.names_node_image() {
             if !pins.bundle_identity_matches() {
                 failures.push(VerificationFailure::critical(format!(
-                    "c8s Cosign-verified release bundle names release {:?} schema {:?}, not its tag {tag} / {}",
+                    "c8s Cosign-verified release bundle names release {:?} schema {:?}, not its tag {tag} / one of {:?}",
                     pins.bundle_release_name,
                     pins.bundle_schema,
-                    crate::c8s::RELEASE_BUNDLE_SCHEMA
+                    crate::c8s::RELEASE_BUNDLE_SCHEMAS
                 )));
             }
         } else {
@@ -4527,34 +5262,30 @@ async fn run_confidentialai_check(target: &CheckTarget, policy: &Policy) -> Chec
                 .unwrap_or("routes manifest not evaluated")
         )));
     }
-    failures.extend(confidentialai_live_allowlist_failures(&pins));
-    failures.extend(confidentialai_stamp_failures(&pins));
-    failures.push(VerificationFailure::incomplete(
-        "the operator signature (routes token) on the attested route manifest is not verified",
-    ));
-    if let Some(failure) = confidentialai_gpu_failure(&mut pins) {
+    failures.extend(confidentialai_live_allowlist_failures(pins));
+    failures.extend(confidentialai_stamp_failures(pins));
+    failures.extend(confidentialai_routes_token_failure(pins));
+    if let Some(failure) = confidentialai_gpu_failure(pins) {
         failures.push(failure);
     }
-    let (status, error) = status_from_failures(failures);
+    failures
+}
 
-    CheckOutput {
-        status: status.clone(),
-        error,
-        source_url: Some(result.source_url.clone()),
-        tdx: receipt.tdx.clone(),
-        version: result.generation.clone(),
-        tls_fingerprint: result.observed_tls_leaf_sha256.clone(),
-        tls_matches: Some(result.tls_leaf_bound),
-        report_data_binds_nonce: Some(receipt.nonce_echo && receipt.transcript_binds_report_data),
-        report_data_binds_signer: Some(
-            receipt.identity_proof_verified
-                && receipt.cert_fingerprints_match
-                && receipt.leaf_signed_by_ca,
-        ),
-        signing_public_key: receipt.leaf_spki_sha256.clone(),
-        signing_algo: Some("ecdsa-sha384".to_string()),
-        c8s_pins: Some(pins),
-        ..CheckOutput::ok(&status)
+fn confidentialai_routes_token_failure(
+    pins: &crate::c8s::C8sReleasePins,
+) -> Option<VerificationFailure> {
+    match pins.route_token_verified {
+        Some(true) => None,
+        Some(false) => Some(VerificationFailure::critical(format!(
+            "the routes token signed by the bound operator key (SPKI sha256 {}) authorizes other bytes than the published routes manifest",
+            pins.route_token_operator_key_sha256.as_deref().unwrap_or("<unknown>")
+        ))),
+        None => Some(VerificationFailure::incomplete(format!(
+            "the operator signature (routes token) on the attested route manifest is not verified: {}",
+            pins.route_token_error
+                .as_deref()
+                .unwrap_or("the routes token was not evaluated")
+        ))),
     }
 }
 
@@ -4563,6 +5294,13 @@ fn confidentialai_live_allowlist_failures(
 ) -> Vec<VerificationFailure> {
     let tag = &pins.release_tag;
     if pins.live_allowlist_mismatch() {
+        if !pins.bundle_names_allowlist {
+            return vec![VerificationFailure::critical(format!(
+                "the live allowlist (sha256 {}) names the Cosign-verified {tag} release bundle but does not match it: {}",
+                pins.live_allowlist_sha256.as_deref().unwrap_or("<unknown>"),
+                join_differences(&pins.live_allowlist_differences)
+            ))];
+        }
         return vec![VerificationFailure::critical(format!(
             "production serves a live allowlist (sha256 {}) that is not the signed {tag} release's allowlist.json (sha256 {}); no examined signed release naming this node image ships it",
             pins.live_allowlist_sha256.as_deref().unwrap_or("<unknown>"),
@@ -4571,7 +5309,7 @@ fn confidentialai_live_allowlist_failures(
     }
     if let Some(error) = pins.live_allowlist_error.as_deref() {
         return vec![VerificationFailure::incomplete(format!(
-            "c8s live allowlist unavailable: {error}"
+            "this run could not read the live allowlist: {error}"
         ))];
     }
     if pins.release_search_inconclusive() {
@@ -4579,10 +5317,25 @@ fn confidentialai_live_allowlist_failures(
     }
     if pins.live_allowlist_matches_release.is_none() {
         return vec![VerificationFailure::incomplete(
-            "live allowlist not compared with the release allowlist".to_string(),
+            match pins.live_allowlist_compare_error.as_deref() {
+                Some(reason) => format!(
+                    "this verifier did not compare the live allowlist with the signed {tag} release: {reason}"
+                ),
+                None => format!(
+                    "this verifier did not compare the live allowlist with the signed {tag} release"
+                ),
+            },
         )];
     }
     Vec::new()
+}
+
+fn join_differences(differences: &[String]) -> String {
+    match differences {
+        [] => "the comparison recorded no detail".to_string(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 fn confidentialai_stamp_failures(pins: &crate::c8s::C8sReleasePins) -> Vec<VerificationFailure> {
@@ -4658,8 +5411,6 @@ async fn run_prem_check(target: &CheckTarget, policy: &Policy) -> CheckOutput {
             } else {
                 status_from_failures(failures)
             };
-            // A CPU nonce pass cannot stand in for missing GPU evidence: unsigned discovery
-            // cannot waive the GPU requirement.
             let cpu_evidence = result.snp.is_some() || result.tdx.is_some();
             let gpu_evidence = result.details.nvidia.is_some();
             let binds_nonce = if cpu_evidence && gpu_evidence {
@@ -4693,22 +5444,28 @@ fn prem_failure_reasons(result: &crate::prem::PremVerification) -> Vec<Verificat
         failures.push(VerificationFailure::incomplete(error.clone()));
     }
 
+    // No report came back: nothing below may restate that incomplete stage error as a TEE failure.
+    let attestation_unavailable = result
+        .transient_errors
+        .iter()
+        .any(|error| error.starts_with("attestation:"));
     if !details.cpu_verified {
-        let cpu_transient_only = result
-            .transient_errors
-            .iter()
-            .any(|error| error.starts_with("cpu:"))
-            && !result
-                .verification_errors
+        let cpu_transient_only = attestation_unavailable
+            || (result
+                .transient_errors
                 .iter()
-                .any(|error| error.starts_with("cpu:"));
+                .any(|error| error.starts_with("cpu:"))
+                && !result
+                    .verification_errors
+                    .iter()
+                    .any(|error| error.starts_with("cpu:")));
         if !cpu_transient_only {
             match details.cpu_module.as_str() {
                 "sev" | "tdx" => failures.push(VerificationFailure::critical(
-                    "Prem CPU evidence was not verified (SNP/TDX quote, nonce, or TCB policy)",
+                    "Prem CPU evidence was not verified (SNP/TDX quote, manifest-bound nonce, TCB policy or signed Trustbase measurements)",
                 )),
                 other => failures.push(VerificationFailure::critical(format!(
-                    "Prem advertises an unsupported CPU module: {other}"
+                    "Prem returned a CPU report with no independent appraisal ({other})"
                 ))),
             }
         }
@@ -4721,7 +5478,7 @@ fn prem_failure_reasons(result: &crate::prem::PremVerification) -> Vec<Verificat
     {
         failures.push(VerificationFailure::incomplete(reason));
     }
-    if !details.gpu_verified {
+    if !details.gpu_verified && !attestation_unavailable {
         if details.gpu_advertised || details.nvidia.is_some() {
             let gpu_stage_error = result
                 .transient_errors
@@ -4768,13 +5525,18 @@ fn prem_failure_reasons(result: &crate::prem::PremVerification) -> Vec<Verificat
             }
         } else {
             failures.push(VerificationFailure::incomplete(
-                "Prem required GPU evidence did not yield a passing appraisal; null discovery cannot waive it",
+                "Prem required GPU evidence was not returned (gpu: Absent); absence cannot waive appraisal",
             ));
         }
     }
 
     for check in &details.checks {
-        if check.status != "verified" {
+        if check.status == "failed" {
+            failures.push(VerificationFailure::critical(format!(
+                "Prem {}: {}",
+                check.check, check.reason
+            )));
+        } else if check.status != "verified" {
             failures.push(VerificationFailure::incomplete(format!(
                 "Prem {}: {} ({})",
                 check.check, check.reason, check.status
@@ -5062,6 +5824,7 @@ async fn run_nanogpt_check(target: &CheckTarget, _policy: &Policy) -> CheckOutpu
                 os_image_hash: r.os_image_hash,
                 source_url: Some(r.source_url),
                 route: Some(route),
+                quotes_gateway: r.quotes_gateway.then_some(true),
                 ..CheckOutput::ok(&status)
             }
         }
@@ -5341,6 +6104,9 @@ mod tests {
             tee_provider: String::new(),
             tdx: None,
             nvidia: None,
+            snp: None,
+            dstack_report_data_bound: None,
+            dstack_host_data_bound: None,
             compose_hash_valid: Some(true),
             compose_hash_vs_tcb: Some(true),
             compose_manager_quote_verified: None,
@@ -5355,6 +6121,7 @@ mod tests {
             tls_matches_attested_key: None,
             tls_endpoint: None,
             report_data_binds_signer: None,
+            channel_key_unproven: None,
             report_data_binds_nonce: None,
             compose_images: None,
             compose_images_provenance: None,
@@ -5373,6 +6140,7 @@ mod tests {
             upstream_workload_id: None,
             tinfoil_router: None,
             extra_incomplete_reasons: Vec::new(),
+            quotes_gateway: false,
             source_url: "https://example.invalid/attestation".to_string(),
         }
     }
@@ -5392,11 +6160,13 @@ mod tests {
             platform_tsme: true,
             platform_endorsement_policy: None,
             platform_endorsement_tag: None,
+            tcb_endorsed_minimum: None,
             debug_allowed: false,
             vcek_fingerprint: "00".repeat(32),
             tcb_not_proven_reason: None,
             tcb_out_of_date: None,
             policy_rejection: None,
+            amd_baseline: None,
         }
     }
 
@@ -5439,6 +6209,9 @@ mod tests {
             tee_provider: "dstack".to_string(),
             tdx: Some(verified_tdx_result()),
             nvidia: None,
+            snp: None,
+            dstack_report_data_bound: None,
+            dstack_host_data_bound: None,
             compose_hash_valid: Some(true),
             compose_hash_vs_tcb: Some(true),
             compose_manager_quote_verified: None,
@@ -5453,6 +6226,7 @@ mod tests {
             tls_matches_attested_key: Some(true),
             tls_endpoint: None,
             report_data_binds_signer: Some(true),
+            channel_key_unproven: None,
             report_data_binds_nonce: Some(true),
             compose_images: Some(vec![
                 "example.com/app@sha256:".to_string() + &"11".repeat(32),
@@ -5473,6 +6247,7 @@ mod tests {
             upstream_workload_id: None,
             tinfoil_router: None,
             extra_incomplete_reasons: Vec::new(),
+            quotes_gateway: false,
             source_url: "https://example.invalid/attestation".to_string(),
         }
     }
@@ -5859,6 +6634,51 @@ mod tests {
     }
 
     #[test]
+    fn turin_tcb_credited_on_endorsed_minimum_names_the_basis_on_the_gate() {
+        let mut snp = verified_router_snp();
+        snp.generation = "Turin".to_string();
+        snp.tcb_endorsed_minimum = Some(
+            "Tinfoil-endorsed minimum (provider-endorsed, not AMD-published) of signed \
+             platform policy \"amd-turin-prod\" (platform-v0.1.15): fmc>=1 bl>=1 tee>=1 \
+             snp>=4 ucode>=82"
+                .to_string(),
+        );
+        let result = crate::nanogpt::NanogptTinfoilResult {
+            model: "kimi-k3.1-pro".to_string(),
+            format: "https://tinfoil.sh/predicate/sev-snp-guest/v2".to_string(),
+            tdx: None,
+            snp: Some(snp.clone()),
+            tls_fingerprint: None,
+            tls_matches_attested_key: None,
+            tls_endpoint: None,
+            source_url: "https://example.invalid/attestation".to_string(),
+        };
+        assert!(nanogpt_tinfoil_failure_reasons(&result)
+            .iter()
+            .all(|failure| !failure.message.contains("TCB")));
+
+        let mut target = test_target("nanogpt", "turin-endorsed-tcb");
+        target.check_type = "nanogpt".into();
+        let output = CheckOutput {
+            snp: Some(snp),
+            ..CheckOutput::ok("partial")
+        };
+        let gates = derive_verification_gates(&target, &output);
+        assert!(matches!(gates.tcb.state, GateState::Verified));
+        let detail = gates.tcb.detail.expect("the gate names its basis");
+        assert!(detail.contains("Tinfoil-endorsed minimum"), "{detail}");
+        assert!(detail.contains("not AMD-published"), "{detail}");
+
+        let amd = CheckOutput {
+            snp: Some(verified_router_snp()),
+            ..CheckOutput::ok("verified")
+        };
+        let gates = derive_verification_gates(&target, &amd);
+        assert!(matches!(gates.tcb.state, GateState::Verified));
+        assert!(!gates.tcb.detail.unwrap_or_default().contains("Tinfoil"));
+    }
+
+    #[test]
     fn turin_tcb_gap_is_not_proven_and_keeps_the_check_partial() {
         let mut snp = verified_router_snp();
         snp.generation = "Turin".to_string();
@@ -5915,23 +6735,17 @@ mod tests {
              (AMD-SB-3034 values withdrawn 2026-09-24); TCB not proven"
                 .to_string(),
         );
-        let details = crate::prem::PremCheckDetails {
-            cpu_module: "sev".to_string(),
-            gpu_module: "nvidia".to_string(),
-            cpu_verified: true,
-            gpu_advertised: true,
-            gpu_verified: true,
-            cpu_nonce_match: true,
-            gpu_nonce_match: true,
-            nvidia: None,
-            stage_errors: vec![],
-            model: None,
-            source_url: "https://example.invalid/attestation".to_string(),
-            notes: vec![],
-            checks: vec![],
-            measurements: vec![],
-            responses: vec![],
-        };
+        let mut details = crate::prem::empty_details(
+            None,
+            "https://gateway.prem.io/attestation/attest?model=m&nonce=00".to_string(),
+        );
+        details.cpu_module = "sev".to_string();
+        details.gpu_module = "nvidia".to_string();
+        details.cpu_verified = true;
+        details.gpu_advertised = true;
+        details.gpu_verified = true;
+        details.cpu_nonce_match = true;
+        details.gpu_nonce_match = true;
         let result = crate::prem::PremVerification {
             snp: Some(snp.clone()),
             tdx: None,
@@ -5972,6 +6786,183 @@ mod tests {
         let gates = derive_verification_gates(&privatemode_target(), &output);
         assert!(matches!(gates.hardware.state, GateState::Verified));
         assert!(matches!(gates.tcb.state, GateState::Verified));
+    }
+
+    #[test]
+    fn prem_unified_status_gates_and_tier_classify_502_azr_match_and_mismatch() {
+        let mut target = test_target("prem", "prem-unified");
+        target.check_type = "prem".into();
+
+        let mut details_502 = crate::prem::empty_details(
+            Some("deepgram/general-nova-3"),
+            "https://gateway.prem.io/attestation/attest?model=deepgram%2Fgeneral-nova-3&nonce=00"
+                .into(),
+        );
+        details_502.checks.push(crate::prem::PremAssuranceCheck {
+            check: "trustbase_provenance".into(),
+            status: "unproven".into(),
+            reason: "not fetched".into(),
+            evidence_urls: vec![],
+            pinned_sha256: None,
+            observed_sha256: None,
+        });
+        let res_502 = crate::prem::PremVerification {
+            snp: None,
+            tdx: None,
+            details: details_502,
+            transient_errors: vec!["attestation: prem-attestation HTTP 502 Bad Gateway".into()],
+            verification_errors: vec![],
+        };
+        let failures_502 = prem_failure_reasons(&res_502);
+        assert!(
+            failures_502
+                .iter()
+                .all(|f| f.disposition == FailureDisposition::Incomplete),
+            "502 must never become a critical crypto failure: {failures_502:?}"
+        );
+        let out_502 = CheckOutput {
+            status: "unreachable".into(),
+            prem: Some(res_502.details),
+            ..CheckOutput::ok("unreachable")
+        };
+        let gates_502 = derive_verification_gates(&target, &out_502);
+        assert!(matches!(gates_502.hardware.state, GateState::NotProven));
+        assert_eq!(
+            classify_trust_tier("prem", None, None, &gates_502, "unreachable").as_deref(),
+            Some("none")
+        );
+
+        let mut details_azr = crate::prem::empty_details(
+            Some("deepseek-v4.1-flash-1017"),
+            "https://gateway.prem.io/attestation/attest?model=deepseek&nonce=00".into(),
+        );
+        details_azr.cpu_module = "azure".into();
+        let res_azr = crate::prem::PremVerification {
+            snp: None,
+            tdx: None,
+            details: details_azr,
+            transient_errors: vec![],
+            verification_errors: vec!["cpu: Azr unsupported".into()],
+        };
+        let failures_azr = prem_failure_reasons(&res_azr);
+        assert!(failures_azr
+            .iter()
+            .any(|f| f.disposition == FailureDisposition::Critical));
+        assert_eq!(status_from_failures(failures_azr).0, "failed");
+
+        let mut details_ok = crate::prem::empty_details(
+            Some("deepseek-v4.1-flash-1017"),
+            "https://gateway.prem.io/attestation/attest?model=deepseek&nonce=00".into(),
+        );
+        details_ok.cpu_module = "tdx".into();
+        details_ok.gpu_module = "nvidia".into();
+        details_ok.cpu_verified = true;
+        details_ok.gpu_advertised = true;
+        details_ok.gpu_verified = true;
+        details_ok.cpu_nonce_match = true;
+        details_ok.gpu_nonce_match = true;
+        details_ok.checks.push(crate::prem::PremAssuranceCheck {
+            check: "workload_measurements".into(),
+            status: "verified".into(),
+            reason: "matched Trustbase release v1.1.11".into(),
+            evidence_urls: vec![],
+            pinned_sha256: None,
+            observed_sha256: None,
+        });
+        let mut model = details_ok.checks[0].clone();
+        model.check = "workload_model".into();
+        let mut gpus = model.clone();
+        gpus.check = "gpu_count_commitment".into();
+        details_ok.checks.extend([model, gpus]);
+        details_ok.checks.push(crate::prem::PremAssuranceCheck {
+            check: "channel_binding".into(),
+            status: "not_exposed".into(),
+            reason: "no attested TLS/key commitment".into(),
+            evidence_urls: vec![],
+            pinned_sha256: None,
+            observed_sha256: None,
+        });
+        let res_ok = crate::prem::PremVerification {
+            snp: None,
+            tdx: Some(crate::tdx::TdxVerificationResult::default()),
+            details: details_ok,
+            transient_errors: vec![],
+            verification_errors: vec![],
+        };
+        let failures_ok = prem_failure_reasons(&res_ok);
+        assert_eq!(status_from_failures(failures_ok).0, "partial");
+        let out_ok = CheckOutput {
+            status: "partial".into(),
+            tdx: res_ok.tdx,
+            report_data_binds_nonce: Some(true),
+            prem: Some(res_ok.details),
+            ..CheckOutput::ok("partial")
+        };
+        let gates_ok = derive_verification_gates(&target, &out_ok);
+        assert!(matches!(gates_ok.hardware.state, GateState::Verified));
+        assert!(matches!(gates_ok.freshness.state, GateState::Verified));
+        assert!(matches!(gates_ok.workload.state, GateState::Verified));
+        assert!(matches!(gates_ok.channel.state, GateState::NotProven));
+        assert_eq!(
+            classify_trust_tier("prem", None, None, &gates_ok, "partial").as_deref(),
+            Some("tee-only")
+        );
+
+        let mut details_bad = out_ok.prem.clone().unwrap();
+        let mut other_model = details_bad.clone();
+        other_model.checks[1].status = "unproven".into();
+        let mut no_model = details_bad.clone();
+        no_model.checks.remove(1);
+        let mut unproven_gpus = details_bad.clone();
+        unproven_gpus.checks[2].status = "unproven".into();
+        let mut no_gpus = details_bad.clone();
+        no_gpus.checks.remove(2);
+        let mut other_gpus = details_bad.clone();
+        other_gpus.checks[2].status = "failed".into();
+        let mut other_gpus_only = other_gpus.clone();
+        other_gpus_only.checks.remove(0);
+        for details in [other_gpus, other_gpus_only] {
+            let out = CheckOutput {
+                tdx: out_ok.tdx.clone(),
+                prem: Some(details),
+                ..CheckOutput::ok("failed")
+            };
+            let gates = derive_verification_gates(&target, &out);
+            assert!(matches!(gates.workload.state, GateState::Failed));
+        }
+        for details in [other_model, no_model, unproven_gpus, no_gpus] {
+            let out = CheckOutput {
+                tdx: out_ok.tdx.clone(),
+                prem: Some(details),
+                ..CheckOutput::ok("partial")
+            };
+            let gates = derive_verification_gates(&target, &out);
+            assert!(matches!(gates.workload.state, GateState::NotProven));
+        }
+
+        details_bad.checks[0].status = "failed".into();
+        details_bad.checks[0].reason = "mr_td observed 00 != expected 11".into();
+        let res_bad = crate::prem::PremVerification {
+            snp: None,
+            tdx: out_ok.tdx,
+            details: details_bad,
+            transient_errors: vec![],
+            verification_errors: vec!["cpu: Trustbase TDX policy mismatch".into()],
+        };
+        let failures_bad = prem_failure_reasons(&res_bad);
+        assert_eq!(status_from_failures(failures_bad).0, "failed");
+        let out_bad = CheckOutput {
+            status: "failed".into(),
+            tdx: res_bad.tdx,
+            prem: Some(res_bad.details),
+            ..CheckOutput::ok("failed")
+        };
+        let gates_bad = derive_verification_gates(&target, &out_bad);
+        assert!(matches!(gates_bad.workload.state, GateState::Failed));
+        assert_eq!(
+            classify_trust_tier("prem", None, None, &gates_bad, "failed").as_deref(),
+            Some("none")
+        );
     }
 
     #[test]
@@ -6130,6 +7121,341 @@ mod tests {
         assert!(matches!(gates.channel.state, GateState::Failed));
     }
 
+    #[test]
+    fn near_key_equals_attested_signer_drives_the_channel_gate() {
+        let keys: serde_json::Value = serde_json::from_str(include_str!(
+            "../../attestation-providers/tests/fixtures/near/near-signer-keys.json"
+        ))
+        .unwrap();
+        let live_key = keys["ed25519"]["signing_public_key"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let live_address = keys["ed25519"]["signing_address"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let substituted = "11".repeat(32);
+        assert_eq!(
+            crate::venice::signing_key_matches_address(
+                Some("ed25519"),
+                Some(&live_key),
+                Some(&live_address)
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            crate::venice::signing_key_matches_address(
+                Some("ed25519"),
+                Some(&substituted),
+                Some(&live_address)
+            ),
+            Some(false)
+        );
+
+        let mut target = test_target("near", "near-glm-5-3");
+        target.check_type = "near".into();
+        target.model = Some("z-ai/glm-5.3".into());
+
+        let near_result = |key: &str, binds: Option<bool>| {
+            let mut dstack = dstack_with_verified_tdx();
+            dstack.provider_slug = "near".to_string();
+            dstack.tls_fingerprint = None;
+            dstack.tls_matches_attested_key = None;
+            dstack.signing_public_key = Some(key.to_string());
+            dstack.signing_algo = Some("ed25519".to_string());
+            dstack.report_data_binds_signer = binds;
+            dstack
+        };
+
+        let output = CheckOutput::from_dstack(near_result(&substituted, Some(false)));
+        let gates = derive_verification_gates(&target, &output);
+        assert!(
+            matches!(gates.channel.state, GateState::Failed),
+            "{:?}",
+            gates.channel
+        );
+
+        let output = CheckOutput::from_dstack(near_result(&live_key, Some(true)));
+        let gates = derive_verification_gates(&target, &output);
+        assert!(
+            matches!(gates.channel.state, GateState::Verified),
+            "{:?}",
+            gates.channel
+        );
+
+        let output = CheckOutput::from_dstack(near_result(&live_key, None));
+        let gates = derive_verification_gates(&target, &output);
+        assert!(
+            matches!(gates.channel.state, GateState::NotProven),
+            "{:?}",
+            gates.channel
+        );
+    }
+
+    fn near_candidate_outcome(
+        index: usize,
+        result: Result<crate::venice::DstackVerificationResult, VerifyError>,
+    ) -> crate::venice::NearCandidateOutcome {
+        crate::venice::NearCandidateOutcome {
+            index,
+            instance_id: (index > 0).then(|| format!("inst-{index}")),
+            result,
+        }
+    }
+
+    fn near_candidate_dstack() -> crate::venice::DstackVerificationResult {
+        crate::venice::DstackVerificationResult {
+            provider_slug: "near".to_string(),
+            tls_fingerprint: Some("aa".repeat(32)),
+            tls_matches_attested_key: None,
+            tls_endpoint: None,
+            signing_public_key: Some("bb".repeat(32)),
+            signing_algo: Some("ed25519".to_string()),
+            ..dstack_with_verified_tdx()
+        }
+    }
+
+    #[test]
+    fn near_check_output_reflects_the_worst_candidate() {
+        let verification = crate::venice::NearModelVerification {
+            candidates: vec![
+                near_candidate_outcome(0, Ok(near_candidate_dstack())),
+                near_candidate_outcome(1, Ok(near_candidate_dstack())),
+            ],
+            gateway: None,
+        };
+        let output = near_check_output(verification);
+        assert_eq!(output.status, "partial", "{:?}", output.error);
+        assert!(
+            !output.error.as_deref().unwrap().contains("candidate"),
+            "{:?}",
+            output.error
+        );
+        assert!(output.tls_matches.is_none());
+        assert!(output.gateway_quote_verified.is_none());
+        assert!(output.gateway_tls_bound.is_none());
+
+        for unproven in 0..2 {
+            let candidate = |index: usize| {
+                let mut result = near_candidate_dstack();
+                result.report_data_binds_signer = Some(true);
+                if index == unproven {
+                    result.channel_key_unproven = Some("older VM".to_string());
+                }
+                near_candidate_outcome(index, Ok(result))
+            };
+            let output = near_check_output(crate::venice::NearModelVerification {
+                candidates: vec![candidate(0), candidate(1)],
+                gateway: None,
+            });
+            assert!(output.channel_key_unproven.is_some());
+        }
+
+        let verification = crate::venice::NearModelVerification {
+            candidates: vec![
+                near_candidate_outcome(0, Ok(near_candidate_dstack())),
+                near_candidate_outcome(1, Err(VerifyError::Network {
+                    reason: "HTTP 503".to_string()
+                })),
+            ],
+            gateway: None,
+        };
+        let output = near_check_output(verification);
+        assert_eq!(output.status, "unreachable", "{:?}", output.error);
+        let error = output.error.as_deref().unwrap();
+        assert!(
+            error.contains("candidate 1 (instance inst-1)"),
+            "{error}"
+        );
+        assert!(error.contains("HTTP 503"), "{error}");
+
+        let mut failed = near_candidate_dstack();
+        failed.report_data_binds_signer = Some(false);
+        let verification = crate::venice::NearModelVerification {
+            candidates: vec![
+                near_candidate_outcome(0, Ok(near_candidate_dstack())),
+                near_candidate_outcome(1, Ok(failed)),
+            ],
+            gateway: None,
+        };
+        let output = near_check_output(verification);
+        assert_eq!(output.status, "failed", "{:?}", output.error);
+        let error = output.error.as_deref().unwrap();
+        assert!(
+            error.contains("candidate 1 (instance inst-1)"),
+            "{error}"
+        );
+        assert!(error.contains("Report-data signer binding"), "{error}");
+        assert!(output.tdx.is_some());
+        assert_eq!(output.report_data_binds_signer, Some(false));
+
+        let verification = crate::venice::NearModelVerification {
+            candidates: vec![
+                near_candidate_outcome(0, Err(VerifyError::Decode {
+                    reason: "Quote too short".to_string()
+                })),
+                near_candidate_outcome(1, Ok(near_candidate_dstack())),
+            ],
+            gateway: None,
+        };
+        let output = near_check_output(verification);
+        assert_eq!(output.status, "failed", "{:?}", output.error);
+        assert!(
+            output
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("candidate 0"),
+            "{:?}",
+            output.error
+        );
+    }
+
+    #[test]
+    fn near_gateway_verification_failures_and_gaps() {
+        let verification = |gateway: crate::venice::NearGatewayVerification| {
+            crate::venice::NearModelVerification {
+                candidates: vec![near_candidate_outcome(0, Ok(near_candidate_dstack()))],
+                gateway: Some(gateway),
+            }
+        };
+
+        let output = near_check_output(verification(
+            crate::venice::NearGatewayVerification {
+                quote_verified: Some(false),
+                rejection_reason: Some(
+                    "the gateway TDX quote failed appraisal: rejected".to_string(),
+                ),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(output.status, "failed", "{:?}", output.error);
+        let error = output.error.as_deref().unwrap();
+        assert!(error.contains("NEAR gateway verification failed"), "{error}");
+        assert!(
+            error.contains("gateway TDX quote failed appraisal"),
+            "{error}"
+        );
+        assert_eq!(output.gateway_quote_verified, Some(false));
+        assert_eq!(output.gateway_tls_bound, None);
+        assert!(output.tls_matches.is_none());
+
+        let output = near_check_output(verification(
+            crate::venice::NearGatewayVerification {
+                quote_verified: Some(true),
+                tls_bound: Some(false),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(output.status, "failed", "{:?}", output.error);
+        assert!(output.gateway_tls_bound == Some(false));
+        assert!(
+            output
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("not the one the gateway attestation binds"),
+            "{:?}",
+            output.error
+        );
+
+        let output = near_check_output(verification(
+            crate::venice::NearGatewayVerification {
+                tls_bound: Some(false),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(output.status, "failed", "{:?}", output.error);
+        assert!(output.gateway_quote_verified.is_none());
+
+        let output = near_check_output(verification(
+            crate::venice::NearGatewayVerification {
+                quote_verified: Some(true),
+                tls_bound: None,
+                not_evaluated_reason: Some(
+                    "the NEAR gateway TLS binding was not evaluated: no TLS leaf \
+                     was captured on the connection that returned the report"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(output.status, "partial", "{:?}", output.error);
+        assert!(
+            output
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("no TLS leaf was captured"),
+            "{:?}",
+            output.error
+        );
+        assert_eq!(output.gateway_tls_bound, None);
+
+        let mut target = test_target("near", "near-glm-5-3-flash");
+        target.check_type = "near".into();
+        target.model = Some("z-ai/glm-5.3-flash".into());
+        let gates = derive_verification_gates(&target, &output);
+        assert!(matches!(gates.hardware.state, GateState::Verified));
+        assert!(matches!(gates.channel.state, GateState::Verified));
+        let tier = classify_trust_tier(
+            "near",
+            tier_tls_matches(
+                &target,
+                output.tls_matches,
+                output.tinfoil_direct_enclave == Some(true),
+            ),
+            output
+                .signing_public_key
+                .as_deref()
+                .or(output.e2ee_public_key.as_deref()),
+            &gates,
+            &output.status,
+        );
+        assert_eq!(tier.as_deref(), Some("app-e2ee"));
+
+        let output = near_check_output(verification(
+            crate::venice::NearGatewayVerification {
+                quote_verified: Some(false),
+                rejection_reason: Some("rejected".to_string()),
+                ..Default::default()
+            },
+        ));
+        let tier = classify_trust_tier(
+            "near",
+            None,
+            Some("bb".repeat(32).as_str()),
+            &derive_verification_gates(&target, &output),
+            &output.status,
+        );
+        assert_eq!(tier.as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn redpill_catalog_keeps_every_model_flagged_as_tee() {
+        let kept = |id: &str, row: serde_json::Value| is_confidential_catalog_model("redpill", id, &row);
+        assert!(kept("deepseek/deepseek-v4.1-flash-1214", serde_json::json!({ "is_tee": true })));
+        assert!(kept("qwen/qwen3.8-27b", serde_json::json!({ "gpu_tee": true })));
+        assert!(kept("phala/glm-5.3-uncensored", serde_json::json!({})));
+        assert!(!kept("openai/some-model", serde_json::json!({ "is_tee": false })));
+        assert!(!kept("openai/some-model", serde_json::json!({ "is_tee": "true" })));
+    }
+
+    #[test]
+    fn a_gateway_quote_is_not_presented_as_the_model_machines() {
+        let target = test_target("redpill", "redpill-m");
+        let hardware = |quotes_gateway: bool| {
+            let mut dstack = dstack_with_verified_tdx();
+            dstack.quotes_gateway = quotes_gateway;
+            let gates = derive_verification_gates(&target, &CheckOutput::from_dstack(dstack));
+            assert!(matches!(gates.hardware.state, GateState::Verified));
+            gates.hardware.detail.unwrap()
+        };
+        assert!(hardware(true).contains("does not cover the machine that runs the model"));
+        assert!(!hardware(false).contains("gateway"));
+    }
+
     #[tokio::test]
     async fn venice_real_aci_envelope_is_partial_without_claiming_any_verified_gate() {
         let norm = crate::venice::test_util::captured_venice_aci_draft().await;
@@ -6139,15 +7465,7 @@ mod tests {
             .aci_keyset_uncredited_reason
             .as_deref()
             .expect("draft envelope records its uncredited keyset reason");
-        for missing in [
-            "workload_identity",
-            "keyset_epoch",
-            "keyset_endorsement",
-            "workload keyset",
-            "channel and workload were not verified",
-        ] {
-            assert!(reason.contains(missing), "{reason}");
-        }
+        assert!(reason.contains("workload were not verified"), "{reason}");
 
         let fallback_dstack = |tls_matches: Option<bool>| {
             let mut dstack = crate::venice::DstackVerificationResult {
@@ -6185,7 +7503,7 @@ mod tests {
         let error = output.error.as_deref().unwrap();
         assert!(error.contains("Evidence incomplete"), "{error}");
         assert!(
-            error.contains("channel and workload were not verified"),
+            error.contains("workload were not verified"),
             "{error}"
         );
         assert!(
@@ -6395,6 +7713,101 @@ mod tests {
             .error
             .as_deref()
             .is_some_and(|err| err.contains("No signed workload provenance")));
+    }
+
+    fn dstack_with_verified_snp() -> crate::venice::DstackVerificationResult {
+        let mut result = dstack_without_verified_quote();
+        result.provider_slug = "near".to_string();
+        result.tdx = None;
+        result.snp = Some(crate::snp::SnpVerificationResult {
+            tcb_not_proven_reason: Some(
+                "Turin TCB not proven beyond the enforced microcode floor".to_string(),
+            ),
+            ..Default::default()
+        });
+        result.dstack_report_data_bound = Some(true);
+        result.dstack_host_data_bound = Some(true);
+        result.compose_hash_vs_tcb = Some(true);
+        result.report_data_binds_signer = Some(true);
+        result.report_data_binds_nonce = Some(true);
+        result.gpu_evidence_present = Some(false);
+        result.signing_public_key = Some("bb".repeat(32));
+        result.signing_algo = Some("ed25519".to_string());
+        result
+    }
+
+    #[test]
+    fn dstack_with_verified_snp_report_is_partial_not_a_tdx_failure() {
+        let output = CheckOutput::from_dstack(dstack_with_verified_snp());
+
+        assert_eq!(output.status, "partial");
+        let error = output.error.as_deref().expect("partial keeps its gaps");
+        assert!(
+            !error.contains("TDX quote was not verified"),
+            "a verified SEV-SNP report satisfies the hardware gate: {error}"
+        );
+        assert!(output.snp.is_some());
+        assert_eq!(output.dstack_report_data_bound, Some(true));
+        assert_eq!(output.dstack_host_data_bound, Some(true));
+    }
+
+    #[test]
+    fn dstack_snp_stack_binding_mismatch_is_failed() {
+        let mut result = dstack_with_verified_snp();
+        result.dstack_report_data_bound = Some(false);
+
+        let output = CheckOutput::from_dstack(result);
+
+        assert_eq!(output.status, "failed");
+        assert!(output
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("dstack SNP stack report_data binding is false")));
+    }
+
+    #[test]
+    fn dstack_snp_host_data_binding_mismatch_is_failed() {
+        let mut result = dstack_with_verified_snp();
+        result.dstack_host_data_bound = Some(false);
+
+        let output = CheckOutput::from_dstack(result);
+
+        assert_eq!(output.status, "failed");
+        assert!(output
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("dstack SNP HOST_DATA (mr-config) binding is false")));
+    }
+
+    #[test]
+    fn dstack_snp_compose_mismatch_is_failed() {
+        let mut result = dstack_with_verified_snp();
+        result.compose_hash_vs_tcb = Some(false);
+
+        let output = CheckOutput::from_dstack(result);
+
+        assert_eq!(output.status, "failed");
+        assert!(output
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("TCB compose hash consistency is false")));
+    }
+
+    #[test]
+    fn dstack_snp_gates_credit_the_snp_report_and_host_data_wording() {
+        let target = test_target("near", "near-model");
+        let output = CheckOutput::from_dstack(dstack_with_verified_snp());
+        let gates = derive_verification_gates(&target, &output);
+
+        assert!(matches!(gates.hardware.state, GateState::Verified));
+        assert!(matches!(gates.tcb.state, GateState::NotProven));
+        assert!(matches!(gates.workload.state, GateState::NotProven));
+        assert!(gates
+            .workload
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("HOST_DATA-pinned mr-config")));
+        assert!(matches!(gates.freshness.state, GateState::Verified));
     }
 
     #[test]
@@ -6672,6 +8085,8 @@ mod tests {
             nvidia: None,
             compose_hash_valid: None,
             compose_hash_vs_tcb: None,
+            dstack_report_data_bound: None,
+            dstack_host_data_bound: None,
             images_verified: None,
             compose_manager_quote_verified: None,
             compose_manager_report_data_bound: None,
@@ -6679,11 +8094,14 @@ mod tests {
             tls_fingerprint: None,
             tls_matches: None,
             tls_endpoint: None,
+                        gateway_quote_verified: None,
+            gateway_tls_bound: None,
             version: None,
             last_deploy_tag: None,
             app_name: None,
             app_id: None,
             report_data_binds_signer: None,
+            channel_key_unproven: None,
             report_data_binds_nonce: None,
             compose_images: None,
             compose_images_provenance: None,
@@ -6730,6 +8148,7 @@ mod tests {
             e2ee_key_algo: None,
             tinfoil_direct_enclave: None,
             delegated_admission: None,
+            quotes_gateway: None,
             trust_tier: Some("hw-verified-tls".to_string()),
             workload_reference: None,
             route: RouteEvidence::default(),
@@ -7105,11 +8524,16 @@ mod tests {
             verified: true,
             router_commit: Some("0f1270114bd6066772a83540b8a491c0450b6e0d".to_string()),
             model_repo: Some("tinfoilsh/confidential-gpt-oss-120b".to_string()),
+            model_project: None,
+            replica: None,
             release_tag: Some("v0.0.29".to_string()),
             release_digest: Some("99".repeat(32)),
             catalog_repo_mismatch: false,
             deployment_env_guard: Some("clean".to_string()),
             failure_reason: None,
+            router_model: Some("gpt-oss-120b".to_string()),
+            replica_listed: None,
+            replica_listing_gap: None,
         }
     }
 
@@ -7155,7 +8579,6 @@ mod tests {
             ("tcb", &gates.tcb),
             ("freshness", &gates.freshness),
             ("channel", &gates.channel),
-            ("route", &gates.route),
         ] {
             assert!(
                 matches!(gate.state, GateState::Verified),
@@ -7164,6 +8587,7 @@ mod tests {
                 gate.detail
             );
         }
+        assert!(matches!(gates.route.state, GateState::NotProven));
         let detail = gates.workload.detail.as_deref().unwrap_or_default();
         assert!(detail.contains(
             "Verified via attested router admission: the attested router only admits \
@@ -7216,8 +8640,126 @@ mod tests {
         );
         let (status, error) =
             tinfoil_route_status_with_admission(&result, Some("example/repo"), credited);
-        assert_eq!(status, "verified");
-        assert_eq!(error, None);
+        assert_eq!(status, "partial");
+        let error = error.unwrap();
+        assert!(!error.contains("delegated"), "{error}");
+        assert!(error.contains("no model server was attested"), "{error}");
+    }
+
+    fn replica_router_admission() -> crate::tinfoil::RouterAdmission {
+        crate::tinfoil::RouterAdmission {
+            model_repo: None,
+            model_project: Some("tinfoil-inference/gpt-oss-120b".to_string()),
+            release_tag: None,
+            release_digest: None,
+            replica: Some(crate::tinfoil_v3::ReplicaEvidence {
+                host: "gpt-oss-120b-inf1-0.tinfoil.containers.tinfoil.dev".to_string(),
+                platform: "tdx".to_string(),
+                nonce: "11".repeat(32),
+                project: "tinfoil-inference/gpt-oss-120b".to_string(),
+                config_name: "/tinfoil-inference/gpt-oss-120b/v0.0.35".to_string(),
+                config_digest: "22".repeat(32),
+                served_models: vec!["gpt-oss-120b".to_string()],
+                model_weights: vec!["openai/gpt-oss-120b@b5c9".to_string()],
+                container_images: vec!["ghcr.io/tinfoilsh/inference/vllm@sha256:aa".to_string()],
+                runtime_repo: "tinfoilsh/cvmimage".to_string(),
+                runtime_tag: "v0.15.9+gpu".to_string(),
+                runtime_digest: "33".repeat(32),
+                launch_measurement: "44".repeat(48),
+                runtime_provenance: Some(
+                    "https://github.com/tinfoilsh/cvmimage/.github/workflows/release.yml@refs/tags/v0.15.9"
+                        .to_string(),
+                ),
+                runtime_provenance_error: None,
+                container_provenance: vec![crate::tinfoil_v3::ContainerProvenance {
+                    image: "ghcr.io/tinfoilsh/inference/vllm@sha256:aa".to_string(),
+                    identity: Some(
+                        "https://github.com/tinfoilsh/inference/.github/workflows/containers.yml@refs/tags/v0.1.17"
+                            .to_string(),
+                    ),
+                    error: None,
+                }],
+                tls_key_fp: Some("55".repeat(32)),
+                hpke_key: Some("66".repeat(32)),
+                tcb_out_of_date: None,
+                tcb_not_proven: None,
+                tcb_endorsed_minimum: None,
+            }),
+            replica_listed: Some(true),
+            ..verified_router_admission()
+        }
+    }
+
+    #[test]
+    fn replica_admission_credits_workload_and_names_the_replica() {
+        let target = router_model_target();
+        let mut out = router_model_output();
+        out.delegated_admission = Some(replica_router_admission());
+
+        let gates = derive_verification_gates(&target, &out);
+        assert!(matches!(gates.workload.state, GateState::Verified));
+        assert!(matches!(gates.source_provenance.state, GateState::Verified));
+        let workload = gates.workload.detail.as_deref().unwrap_or_default();
+        assert!(workload.contains("directly attested replica"));
+        assert!(workload.contains("`tinfoil-inference/gpt-oss-120b`"));
+        assert!(!workload.contains("was not observed"));
+        let source = gates.source_provenance.detail.as_deref().unwrap_or_default();
+        assert!(source.contains("signed by Tinfoil's config registry, not by a CI build"));
+
+        let reference = derive_workload_reference(&target, &out).unwrap();
+        assert_eq!(reference.basis, "router-pinned-replica");
+        assert_eq!(
+            reference.components.get("model_project").map(String::as_str),
+            Some("tinfoil-inference/gpt-oss-120b")
+        );
+        let mut other = router_model_output();
+        let mut moved = replica_router_admission();
+        if let Some(replica) = moved.replica.as_mut() {
+            replica.config_name = "/tinfoil-inference/gpt-oss-120b/v0.0.36".to_string();
+            replica.host = "gpt-oss-120b-inf2-0.tinfoil.containers.tinfoil.dev".to_string();
+        }
+        other.delegated_admission = Some(moved);
+        assert_eq!(
+            derive_workload_reference(&target, &other).unwrap().digest,
+            reference.digest
+        );
+    }
+
+    #[test]
+    fn replica_without_build_provenance_keeps_source_not_proven() {
+        let target = router_model_target();
+        let mut out = router_model_output();
+        let mut admission = replica_router_admission();
+        if let Some(replica) = admission.replica.as_mut() {
+            replica.container_provenance[0].identity = None;
+            replica.container_provenance[0].error = Some("registry manifest unavailable".to_string());
+        }
+        out.delegated_admission = Some(admission.clone());
+
+        let gates = derive_verification_gates(&target, &out);
+        assert!(matches!(gates.workload.state, GateState::Verified));
+        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        let detail = gates.source_provenance.detail.as_deref().unwrap_or_default();
+        assert!(detail.starts_with("This check verified the replica's workload but not build provenance"));
+        assert!(detail.contains("registry manifest unavailable"));
+
+        let result = {
+            let mut r = tinfoil_route_with_verified_router();
+            r.admission = Some(admission);
+            r
+        };
+        let credited = router_admission_credited(
+            &Policy::default(),
+            result.admission.as_ref(),
+            result.router.images_verified,
+            None,
+            true,
+        );
+        assert!(credited);
+        let (status, error) =
+            tinfoil_route_status_with_admission(&result, Some("example/repo"), credited);
+        assert_eq!(status, "partial");
+        assert!(error.is_some_and(|e| e.contains("Source provenance not verified for the attested replica")));
     }
 
     #[test]
@@ -7573,6 +9115,75 @@ mod tests {
     }
 
     #[test]
+    fn the_route_needs_the_router_to_list_the_attested_replica() {
+        let unlisted = || crate::tinfoil::RouterAdmission {
+            replica_listed: Some(false),
+            replica_listing_gap: Some("the router does not list replica x".to_string()),
+            ..replica_router_admission()
+        };
+        let ppq_result = |admission| crate::ppq::PpqVerificationResult {
+            snp: Some(verified_router_snp()),
+            hpke_public_key: Some("ab".repeat(32)),
+            certificate_binds_hpke: Some(true),
+            certificate_binds_attestation: Some(true),
+            cert_domain_matches: Some(true),
+            cert_chain_trusted: Some(true),
+            sigstore_bundle_verified: Some(true),
+            sigstore_match: Some(true),
+            images_verified: Some(true),
+            router_tls_live: Some(true),
+            admission: Some(admission),
+            ..Default::default()
+        };
+        let mut ppq = test_target("ppq", "ppq-gpt-oss-120b");
+        ppq.check_type = "ppq".to_string();
+        let tinfoil = router_model_target();
+        for (admission, listed) in [(replica_router_admission(), true), (unlisted(), false)] {
+            let expected = if listed { "verified" } else { "partial" };
+
+            let mut out = router_model_output();
+            out.route = None;
+            out.tinfoil_direct_enclave = None;
+            out.router_tls_live = Some(true);
+            out.delegated_admission = Some(admission.clone());
+            let gates = derive_verification_gates(&ppq, &out);
+            assert_eq!(matches!(gates.route.state, GateState::Verified), listed);
+            let (status, _) = ppq_status_with_admission(&ppq_result(admission.clone()), true);
+            assert_eq!(status, expected);
+            out.report_data_binds_signer = Some(false);
+            let gates = derive_verification_gates(&ppq, &out);
+            assert!(!matches!(gates.route.state, GateState::Verified));
+
+            let mut out = router_model_output();
+            out.delegated_admission = Some(admission.clone());
+            let gates = derive_verification_gates(&tinfoil, &out);
+            assert_eq!(matches!(gates.route.state, GateState::Verified), listed);
+            let mut result = tinfoil_route_with_verified_router();
+            result.admission = Some(admission);
+            let (status, _) =
+                tinfoil_route_status_with_admission(&result, Some("example/repo"), true);
+            assert_eq!(status, expected);
+        }
+        for (out_of_date, not_proven) in [(true, false), (false, true)] {
+            let mut admission = replica_router_admission();
+            let replica = admission.replica.as_mut().unwrap();
+            replica.tcb_out_of_date = out_of_date.then(|| "behind".to_string());
+            replica.tcb_not_proven = not_proven.then(|| "no published minimum".to_string());
+            let (status, _) = ppq_status_with_admission(&ppq_result(admission.clone()), true);
+            let mut out = router_model_output();
+            out.status = status;
+            out.delegated_admission = Some(admission);
+            apply_tcb_out_of_date(&mut out);
+            assert_eq!(out.status, "partial");
+            let gates = derive_verification_gates(&tinfoil, &out);
+            assert!(!matches!(gates.tcb.state, GateState::Verified));
+        }
+        let (status, _) =
+            ppq_status_with_admission(&ppq_result(replica_router_admission()), false);
+        assert_eq!(status, "partial");
+    }
+
+    #[test]
     fn direct_enclave_check_earns_no_router_admission_basis() {
         let mut target = test_target("tinfoil", "tinfoil-pii-filter");
         target.check_type = "tinfoil".to_string();
@@ -7910,9 +9521,6 @@ mod tests {
             crate::tinfoil::BILLABLE_PROBE_DISABLED_REASON
         ));
 
-        let route = tinfoil_direct_enclave_route_evidence(&result);
-        assert_eq!(route.route_binding, "not-verified");
-
         let failures = tinfoil_direct_enclave_failure_reasons(&result, Some("example/repo"), None);
         assert!(failures
             .iter()
@@ -7922,6 +9530,108 @@ mod tests {
         assert_eq!(status, "partial");
         assert!(error.as_deref().is_some_and(|err| err
             .contains("Billable inference probe not enabled (needs TINFOIL_BILLABLE_PROBES=1)")));
+    }
+
+    fn tinfoil_direct_enclave_probe_not_run() -> crate::tinfoil::TinfoilDirectEnclaveResult {
+        let mut result = tinfoil_direct_enclave_verified();
+        result.inference_served = None;
+        result.inference_status = None;
+        result.inference_error = None;
+        result.inference_probe_skipped_reason =
+            Some(crate::tinfoil::BILLABLE_PROBE_DISABLED_REASON.to_string());
+        result.probe_tls_fingerprint = None;
+        result.probe_tls_matches_report = None;
+        result.probe_tls_note = Some(format!(
+            "inference probe was not run ({})",
+            crate::tinfoil::BILLABLE_PROBE_DISABLED_REASON
+        ));
+        result
+    }
+
+    fn tinfoil_direct_enclave_gates(
+        result: crate::tinfoil::TinfoilDirectEnclaveResult,
+    ) -> (CheckOutput, VerificationGates) {
+        let mut target = test_target("tinfoil", "tinfoil-pii-filter");
+        target.check_type = "tinfoil".to_string();
+        target.model = Some("pii-filter".to_string());
+        let output = tinfoil_direct_enclave_output(
+            result,
+            Some("example/repo"),
+            None,
+            "https://pii-filter.tinfoil.sh/.well-known/tinfoil-attestation".to_string(),
+        );
+        let gates = derive_verification_gates(&target, &output);
+        (output, gates)
+    }
+
+    #[test]
+    fn tinfoil_direct_enclave_free_tls_match_credits_freshness_channel_and_route() {
+        let result = tinfoil_direct_enclave_probe_not_run();
+        assert_eq!(result.enclave.tls_matches_attested_key, Some(true));
+
+        let (output, gates) = tinfoil_direct_enclave_gates(result);
+
+        assert_eq!(output.tls_matches, Some(true));
+        assert!(matches!(gates.freshness.state, GateState::Verified));
+        assert!(matches!(gates.channel.state, GateState::Verified));
+        assert!(matches!(gates.route.state, GateState::Verified));
+        let route = output.route.as_ref().expect("route evidence");
+        assert_eq!(route.route_binding, "verified");
+        assert_eq!(
+            route.route_binding_basis.as_deref(),
+            Some("direct-attested-endpoint")
+        );
+        assert_eq!(output.status, "partial");
+    }
+
+    #[test]
+    fn tinfoil_direct_enclave_free_tls_mismatch_or_missing_capture_earns_nothing() {
+        for capture in [Some(false), None] {
+            let mut result = tinfoil_direct_enclave_probe_not_run();
+            result.enclave.tls_matches_attested_key = capture;
+
+            let (output, gates) = tinfoil_direct_enclave_gates(result);
+
+            assert_eq!(output.tls_matches, None, "capture {capture:?}");
+            assert!(matches!(gates.freshness.state, GateState::NotProven));
+            assert!(matches!(gates.channel.state, GateState::NotProven));
+            assert!(matches!(gates.route.state, GateState::NotProven));
+            let route = output.route.as_ref().expect("route evidence");
+            assert_eq!(route.route_binding, "not-verified");
+            assert_eq!(route.route_binding_basis, None);
+            assert_eq!(output.status, "partial");
+        }
+    }
+
+    #[test]
+    fn tinfoil_direct_enclave_probe_attempt_is_not_overridden_by_the_free_capture() {
+        let mut mismatch = tinfoil_direct_enclave_verified();
+        mismatch.probe_tls_fingerprint = Some("ff".repeat(32));
+        mismatch.probe_tls_matches_report = Some(false);
+        let (output, gates) = tinfoil_direct_enclave_gates(mismatch);
+        assert_eq!(output.tls_matches, Some(false));
+        assert_eq!(output.status, "failed");
+        assert!(matches!(gates.channel.state, GateState::Failed));
+        assert!(!matches!(gates.route.state, GateState::Verified));
+
+        let mut unobserved = tinfoil_direct_enclave_verified();
+        unobserved.inference_served = None;
+        unobserved.inference_status = None;
+        unobserved.inference_error = Some("connection reset".to_string());
+        unobserved.probe_tls_fingerprint = None;
+        unobserved.probe_tls_matches_report = None;
+        let (output, gates) = tinfoil_direct_enclave_gates(unobserved);
+        assert_eq!(output.tls_matches, None);
+        assert_eq!(output.status, "unreachable");
+        assert!(!matches!(gates.route.state, GateState::Verified));
+
+        let (output, gates) = tinfoil_direct_enclave_gates(tinfoil_direct_enclave_verified());
+        assert_eq!(output.status, "verified");
+        assert!(matches!(gates.route.state, GateState::Verified));
+        assert_eq!(
+            output.route.as_ref().and_then(|route| route.route_binding_basis.as_deref()),
+            None
+        );
     }
 
     #[test]
@@ -8166,7 +9876,7 @@ mod tests {
             module_id: "maple".to_string(),
             digest: "SHA384".to_string(),
             timestamp: 1,
-            pcrs: Default::default(),
+            pcrs: (0..=2).map(|index| (index, format!("{index}a").repeat(48))).collect(),
             cert_chain_verified: true,
             signature_verified: true,
             nonce_verified: true,
@@ -8188,7 +9898,7 @@ mod tests {
                 module_id: "maple".to_string(),
                 digest: "SHA384".to_string(),
                 timestamp: 1,
-                pcrs: Default::default(),
+                pcrs: (0..=2).map(|index| (index, format!("{index}a").repeat(48))).collect(),
                 cert_chain_verified: true,
                 signature_verified: true,
                 nonce_verified: true,
@@ -8212,8 +9922,9 @@ mod tests {
             pcr0_pinned,
             pcr0_pin_reason: (!pcr0_pinned)
                 .then(|| "not present in the fixture history".to_string()),
-            session_pcr0_pinned: session.is_some(),
             session,
+            build: None,
+            build_gap: Some("not checked in this fixture".to_string()),
         }
     }
 
@@ -8254,6 +9965,67 @@ mod tests {
             .detail
             .as_deref()
             .is_some_and(|d| d.contains("Cosign-verified v0.16.9 release bundle")));
+    }
+
+    fn c8s_pins_all_but_routes_token() -> crate::c8s::C8sReleasePins {
+        let mut pins = c8s_pins(true, true);
+        pins.live_allowlist_matches_release = Some(true);
+        pins.allowlist_stamp_match = Some(true);
+        pins
+    }
+
+    #[test]
+    fn confidentialai_routes_token_under_the_rtmr3_bound_key_completes_the_check() {
+        let mut target = test_target("confidentialai", "api.confidential.ai");
+        target.check_type = "confidentialai".to_string();
+
+        let mut pins = c8s_pins_all_but_routes_token();
+        pins.route_token_error = Some("RTMR3 is not the launch seed".to_string());
+        let failures = confidentialai_failures(&[], &mut pins);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].disposition, FailureDisposition::Incomplete);
+        assert!(failures[0].message.contains("RTMR3 is not the launch seed"));
+        assert_eq!(status_from_failures(failures).0, "partial");
+
+        let mut pins = c8s_pins_all_but_routes_token();
+        pins.route_token_verified = Some(true);
+        pins.route_token_operator_key_sha256 = Some("ab".repeat(32));
+        let failures = confidentialai_failures(&[], &mut pins);
+        assert_eq!(status_from_failures(failures), ("verified".to_string(), None));
+        let gates = derive_verification_gates(
+            &target,
+            &CheckOutput {
+                c8s_pins: Some(pins),
+                ..CheckOutput::ok("verified")
+            },
+        );
+        assert!(matches!(gates.route.state, GateState::Verified));
+        assert!(gates
+            .route
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains(&"ab".repeat(32))));
+
+        let mut pins = c8s_pins_all_but_routes_token();
+        pins.route_token_verified = Some(false);
+        pins.route_token_operator_key_sha256 = Some("ab".repeat(32));
+        let failures = confidentialai_failures(&[], &mut pins);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].disposition, FailureDisposition::Critical);
+        assert_eq!(status_from_failures(failures).0, "failed");
+        let gates = derive_verification_gates(
+            &target,
+            &CheckOutput {
+                c8s_pins: Some(pins),
+                ..CheckOutput::ok("failed")
+            },
+        );
+        assert!(matches!(gates.route.state, GateState::Failed));
+
+        let mut pins = c8s_pins_all_but_routes_token();
+        pins.route_token_verified = Some(true);
+        let failures = confidentialai_failures(&["nonce".to_string()], &mut pins);
+        assert_eq!(status_from_failures(failures).0, "failed");
     }
 
     #[test]
@@ -8429,6 +10201,108 @@ mod tests {
         let failures = confidentialai_live_allowlist_failures(&pins);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].disposition, FailureDisposition::Incomplete);
+        assert!(failures[0]
+            .message
+            .starts_with("this verifier did not compare the live allowlist with the signed v0.16.9 release"));
+    }
+
+    fn c8s_v2_pins() -> crate::c8s::C8sReleasePins {
+        let mut pins = c8s_pins(true, true);
+        pins.release_tag = "v0.23.7".to_string();
+        pins.bundle_release_name = Some("v0.23.7".to_string());
+        pins.bundle_schema = Some(crate::c8s::RELEASE_BUNDLE_SCHEMA_V2.to_string());
+        pins.bundle_names_allowlist = false;
+        pins.release_allowlist_sha256_match = None;
+        pins.live_allowlist_sha256 = Some("ab".repeat(32));
+        pins
+    }
+
+    #[test]
+    fn confidentialai_v2_allowlist_match_is_credited_in_the_workload_gate() {
+        let mut target = test_target("confidentialai", "api.confidential.ai");
+        target.check_type = "confidentialai".to_string();
+        let mut pins = c8s_v2_pins();
+        pins.live_allowlist_names_release = Some(true);
+        pins.live_allowlist_matches_release = Some(true);
+        pins.live_allowlist_method = Some(crate::c8s::LiveAllowlistMethod::ReleaseBundleChecks);
+        assert!(confidentialai_live_allowlist_failures(&pins).is_empty());
+        let gates = derive_verification_gates(
+            &target,
+            &CheckOutput {
+                c8s_pins: Some(pins),
+                ..CheckOutput::ok("partial")
+            },
+        );
+        assert!(matches!(gates.workload.state, GateState::Verified));
+        assert!(gates
+            .workload
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("v0.23.7") && d.contains("The live allowlist names that bundle")));
+    }
+
+    #[test]
+    fn confidentialai_v2_allowlist_difference_fails_closed_and_says_what_differs() {
+        let mut target = test_target("confidentialai", "api.confidential.ai");
+        target.check_type = "confidentialai".to_string();
+        let mut pins = c8s_v2_pins();
+        pins.live_allowlist_names_release = Some(true);
+        pins.live_allowlist_matches_release = Some(false);
+        pins.live_allowlist_method = Some(crate::c8s::LiveAllowlistMethod::ReleaseBundleChecks);
+        pins.live_allowlist_differences = vec![
+            "its workload gateway runs image sha256:00, which the bundle does not name".to_string(),
+            "its components differ from the C8s v0.137.4 component-set-tdx.json the bundle pins (entry c8s-acme of 0.137.4 differs)".to_string(),
+        ];
+        let failures = confidentialai_live_allowlist_failures(&pins);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].disposition, FailureDisposition::Critical);
+        assert!(failures[0].message.contains("names the Cosign-verified v0.23.7 release bundle but does not match it"));
+        assert!(failures[0].message.contains("sha256:00, which the bundle does not name and its components differ"));
+        assert!(!failures[0].message.contains(';'), "one reason, no reason separator");
+        let gates = derive_verification_gates(
+            &target,
+            &CheckOutput {
+                c8s_pins: Some(pins),
+                ..CheckOutput::ok("failed")
+            },
+        );
+        assert!(matches!(gates.workload.state, GateState::Failed));
+        assert!(gates
+            .workload
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("names the signed v0.23.7 release bundle but does not match it")));
+    }
+
+    #[test]
+    fn confidentialai_v2_allowlist_not_compared_says_what_this_verifier_did_not_do() {
+        let mut target = test_target("confidentialai", "api.confidential.ai");
+        target.check_type = "confidentialai".to_string();
+        let mut pins = c8s_v2_pins();
+        pins.live_allowlist_names_release = Some(true);
+        pins.live_allowlist_compare_error = Some(
+            "it could not fetch the C8s v0.137.4 component-set-tdx.json the bundle pins (HTTP 503)".to_string(),
+        );
+        let failures = confidentialai_live_allowlist_failures(&pins);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].disposition, FailureDisposition::Incomplete);
+        assert_eq!(
+            failures[0].message,
+            "this verifier did not compare the live allowlist with the signed v0.23.7 release: it could not fetch the C8s v0.137.4 component-set-tdx.json the bundle pins (HTTP 503)"
+        );
+        let gates = derive_verification_gates(
+            &target,
+            &CheckOutput {
+                c8s_pins: Some(pins),
+                ..CheckOutput::ok("partial")
+            },
+        );
+        assert!(matches!(gates.workload.state, GateState::Verified));
+        assert!(gates
+            .workload
+            .detail
+            .as_deref()
+            .is_some_and(|d| !d.contains("allowlist")));
     }
 
     #[test]
@@ -8478,7 +10352,66 @@ mod tests {
         assert_eq!(status, "partial");
         assert!(error
             .as_deref()
-            .is_some_and(|err| err.contains("beyond the signed PCR0 history")));
+            .is_some_and(|err| err.contains("build provenance was not verified")));
+    }
+
+    #[test]
+    fn maple_verified_build_record_credits_workload_and_source() {
+        let mut target = test_target("maple", "maple-enclave");
+        target.check_type = "maple".to_string();
+        let evidence = |pinned: bool| crate::maple::MapleEvidence {
+            build: Some(crate::ghattest::AttestationProvenance {
+                source_repository: "MaplePrivacyLabs/Maple".to_string(),
+                source_commit: "90".repeat(20),
+                workflow: "https://github.com/MaplePrivacyLabs/Maple/w.yml@refs/heads/master"
+                    .to_string(),
+                runner_environment: Some("self-hosted".to_string()),
+                commit_certified: true,
+            }),
+            build_gap: None,
+            ..maple_evidence_fixture(pinned, Some(maple_session_fixture(true, true)))
+        };
+        let gates = |evidence: crate::maple::MapleEvidence| {
+            let result = CheckOutput { maple: Some(evidence), ..CheckOutput::ok("partial") };
+            derive_verification_gates(&target, &result)
+        };
+        assert_eq!(status_from_failures(maple_failure_reasons(&evidence(true))).0, "verified");
+        let credited = gates(evidence(true));
+        assert!(matches!(credited.workload.state, GateState::Verified));
+        assert!(matches!(credited.source_provenance.state, GateState::Verified));
+        assert!(credited.workload.detail.unwrap().contains("not hosted by GitHub"));
+
+        let unpinned = gates(evidence(false));
+        assert!(!matches!(unpinned.workload.state, GateState::Verified));
+        assert!(!matches!(unpinned.source_provenance.state, GateState::Verified));
+
+        let mut forged = evidence(true);
+        forged.document.signature_verified = false;
+        let forged = gates(forged);
+        assert!(!matches!(forged.workload.state, GateState::Verified));
+        assert!(!matches!(forged.source_provenance.state, GateState::Verified));
+
+        let mut forged_session = evidence(true);
+        forged_session.session.as_mut().unwrap().attestation.signature_verified = false;
+        assert!(!forged_session.session_verified());
+        assert_eq!(status_from_failures(maple_failure_reasons(&forged_session)).0, "failed");
+    }
+
+    #[test]
+    fn maple_session_from_another_build_fails() {
+        for index in 0..=2 {
+            let mut evidence =
+                maple_evidence_fixture(true, Some(maple_session_fixture(true, true)));
+            assert!(evidence.session_verified());
+            evidence.document.pcrs.insert(index, "ff".repeat(48));
+            assert!(!evidence.session_verified());
+            assert_eq!(status_from_failures(maple_failure_reasons(&evidence)).0, "failed");
+            assert_eq!(evidence.session_binding(), Some(false));
+            evidence.document.pcrs.remove(&index);
+            evidence.session.as_mut().unwrap().attestation.pcrs.remove(&index);
+            assert_eq!(evidence.session_binding(), None);
+            assert_eq!(status_from_failures(maple_failure_reasons(&evidence)).0, "partial");
+        }
     }
 
     #[test]
@@ -8556,7 +10489,8 @@ mod tests {
             pcr0_pinned: true,
             pcr0_pin_reason: None,
             session: Some(maple_session_fixture(true, true)),
-            session_pcr0_pinned: true,
+            build: None,
+            build_gap: None,
         };
 
         let failures = maple_failure_reasons(&evidence);
@@ -8595,8 +10529,10 @@ mod tests {
     fn maple_session_from_unpinned_enclave_fails_channel_and_status() {
         let mut target = test_target("maple", "maple-enclave");
         target.check_type = "maple".to_string();
-        let mut evidence = maple_evidence_fixture(true, Some(maple_session_fixture(true, true)));
-        evidence.session_pcr0_pinned = false;
+        let mut session = maple_session_fixture(true, true);
+        session.attestation.pcrs.insert(0, "ff".repeat(48));
+        let evidence = maple_evidence_fixture(true, Some(session));
+        assert_eq!(evidence.session_binding(), Some(false));
         let result = CheckOutput {
             report_data_binds_signer: Some(false),
             report_data_binds_nonce: Some(true),
@@ -8610,7 +10546,7 @@ mod tests {
         assert_eq!(status, "failed");
         assert!(error
             .as_deref()
-            .is_some_and(|err| err.contains("session document PCR0")));
+            .is_some_and(|err| err.contains("different enclave build")));
     }
 
     #[test]
@@ -8690,7 +10626,8 @@ mod tests {
                 pcr0_pinned: true,
                 pcr0_pin_reason: None,
                 session: None,
-                session_pcr0_pinned: false,
+                build: None,
+                build_gap: None,
             }),
             ..CheckOutput::ok("failed")
         };
@@ -8729,18 +10666,182 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(chutes_report_data_binds_key_and_nonce(&tdx, &nonce, pubkey));
-        assert!(!chutes_report_data_binds_key_and_nonce(
-            &tdx,
-            &"22".repeat(32),
-            pubkey
+        let legacy = ChutesQuoteBoundEvidence::default();
+        assert!(legacy.binds(&tdx, &nonce, pubkey));
+        assert!(!legacy.binds(&tdx, &"22".repeat(32), pubkey));
+    }
+
+    fn bound_workload(chute_id: &str, image_digest: &str) -> ChutesWorkload {
+        ChutesWorkload {
+            image_digest: image_digest.to_string(),
+            chute_id: chute_id.to_string(),
+            config_id: "config-1".to_string(),
+        }
+    }
+
+    #[test]
+    fn chutes_quote_bound_declared_digest_replaces_the_unbound_digest_gap() {
+        let digest = format!("sha256:{}", "11".repeat(32));
+        let config_images = vec![format!("registry.chutes.ai/chutes/sglang@{digest}")];
+        let workload = bound_workload("chute-1", &digest);
+        let failures = chutes_failure_reasons(
+            true,
+            true,
+            true,
+            Some(true),
+            Some(&config_images),
+            Some(ChutesBoundWorkloadCheck {
+                bound: &workload,
+                chute_id: "chute-1",
+                instance_config_id: Some("config-1"),
+                declared_image_digest: Some(digest.as_str()),
+            }),
+        );
+        let (status, error) = status_from_failures(failures);
+
+        assert_eq!(status, "partial");
+        let error = error.unwrap();
+        assert!(error.contains("binds the chute's declared image digest"), "{error}");
+        assert!(!error.contains("not cryptographically bound"), "{error}");
+    }
+
+    #[test]
+    fn chutes_quote_for_another_chute_fails_and_a_different_digest_is_named() {
+        let declared = format!("sha256:{}", "11".repeat(32));
+        let running = format!("sha256:{}", "22".repeat(32));
+        let config_images = vec![format!("registry.chutes.ai/chutes/sglang@{declared}")];
+        let other_chute = bound_workload("chute-2", &declared);
+        let (status, error) = status_from_failures(chutes_failure_reasons(
+            true,
+            true,
+            true,
+            Some(true),
+            Some(&config_images),
+            Some(ChutesBoundWorkloadCheck {
+                bound: &other_chute,
+                chute_id: "chute-1",
+                instance_config_id: Some("config-1"),
+                declared_image_digest: Some(declared.as_str()),
+            }),
         ));
+        assert_eq!(status, "failed");
+        assert!(error.is_some_and(|error| error.contains("chute-2, not this chute (chute-1)")));
+
+        let other_image = bound_workload("chute-1", &running);
+        let (status, error) = status_from_failures(chutes_failure_reasons(
+            true,
+            true,
+            true,
+            Some(true),
+            Some(&config_images),
+            Some(ChutesBoundWorkloadCheck {
+                bound: &other_image,
+                chute_id: "chute-1",
+                instance_config_id: Some("config-1"),
+                declared_image_digest: Some(declared.as_str()),
+            }),
+        ));
+        assert_eq!(status, "partial");
+        assert!(error.is_some_and(|error| error.contains(&running) && error.contains(&declared)));
+    }
+
+    #[test]
+    fn chutes_quote_for_another_launch_config_fails() {
+        let declared = format!("sha256:{}", "11".repeat(32));
+        let workload = bound_workload("chute-1", &declared);
+        let (status, error) = status_from_failures(chutes_failure_reasons(
+            true,
+            true,
+            true,
+            Some(true),
+            Some(&vec![format!("registry.chutes.ai/chutes/sglang@{declared}")]),
+            Some(ChutesBoundWorkloadCheck {
+                bound: &workload,
+                chute_id: "chute-1",
+                instance_config_id: Some("config-2"),
+                declared_image_digest: Some(declared.as_str()),
+            }),
+        ));
+        assert_eq!(status, "failed");
+        assert!(error.is_some_and(|error| error.contains("config-1") && error.contains("config-2")));
+        let result = CheckOutput { quoted_workload_mismatch: true, ..CheckOutput::ok("failed") };
+        let gates = derive_verification_gates(&test_target("chutes", "chutes-m"), &result);
+        assert!(matches!(gates.workload.state, GateState::Failed));
+    }
+
+    #[test]
+    fn chutes_channel_needs_a_reviewed_vm_image_that_named_its_caller() {
+        let policy = crate::policy::ChutesPolicy::default();
+        let named = ChutesQuoteBoundEvidence {
+            workload: Some(bound_workload("chute-1", &format!("sha256:{}", "11".repeat(32)))),
+            gpu_evidence_raw: Some("[]".to_string()),
+            nvswitch_evidence_raw: Some("[]".to_string()),
+        };
+        let unnamed = ChutesQuoteBoundEvidence {
+            workload: None,
+            ..named.clone()
+        };
+        let unsigned_name = ChutesQuoteBoundEvidence {
+            nvswitch_evidence_raw: None,
+            ..named.clone()
+        };
+        let reviewed = |index: usize| {
+            let image = &policy.workload_vm_images[index];
+            crate::tdx::TdxVerificationResult {
+                mr_td: image.mr_td.to_uppercase(),
+                rtmr1: image.rtmr1.clone(),
+                rtmr2: image.rtmr2.clone(),
+                rtmr3: image.rtmr3.clone(),
+                ..verified_tdx_result()
+            }
+        };
+        let older = crate::tdx::TdxVerificationResult {
+            mr_td: policy.workload_vm_images[0].mr_td.clone(),
+            ..verified_tdx_result()
+        };
+        let mut mixed = reviewed(0);
+        mixed.rtmr3 = policy.workload_vm_images[1].rtmr3.clone();
+
+        let mut target = test_target("chutes", "chutes-model");
+        target.check_type = "chutes".to_string();
+        let channel = |tdx: &crate::tdx::TdxVerificationResult,
+                       bound: &ChutesQuoteBoundEvidence,
+                       binds: bool| {
+            let result = CheckOutput {
+                tdx: Some(tdx.clone()),
+                report_data_binds_signer: Some(binds),
+                report_data_binds_nonce: Some(binds),
+                e2ee_public_key: Some("key".to_string()),
+                channel_key_unproven: bound.channel_key_unproven(tdx, &policy),
+                ..CheckOutput::ok("partial")
+            };
+            let gates = derive_verification_gates(&target, &result);
+            (gates.channel.state, gates.freshness.state)
+        };
+
+        for index in 0..policy.workload_vm_images.len() {
+            let (state, _) = channel(&reviewed(index), &named, true);
+            assert!(matches!(state, GateState::Verified));
+        }
+        for (tdx, bound) in [
+            (&reviewed(0), &unnamed),
+            (&reviewed(0), &unsigned_name),
+            (&older, &ChutesQuoteBoundEvidence::default()),
+            (&older, &named),
+            (&mixed, &named),
+        ] {
+            let (state, freshness) = channel(tdx, bound, true);
+            assert!(matches!(state, GateState::NotProven));
+            assert!(matches!(freshness, GateState::Verified));
+        }
+        let (state, _) = channel(&older, &named, false);
+        assert!(matches!(state, GateState::Failed));
     }
 
     #[test]
     fn chutes_with_bound_key_verified_gpu_but_tagged_image_is_partial() {
         let config_images = vec!["registry.chutes.ai/chutes/sglang:latest".to_string()];
-        let failures = chutes_failure_reasons(true, true, true, None, Some(&config_images));
+        let failures = chutes_failure_reasons(true, true, true, None, Some(&config_images), None);
         let (status, error) = status_from_failures(failures);
 
         assert_eq!(status, "partial");
@@ -8753,7 +10854,8 @@ mod tests {
     fn chutes_digest_exists_but_is_not_quote_bound() {
         let config_images =
             vec!["registry.chutes.ai/chutes/sglang@sha256:".to_string() + &"11".repeat(32)];
-        let failures = chutes_failure_reasons(true, true, true, Some(true), Some(&config_images));
+        let failures =
+            chutes_failure_reasons(true, true, true, Some(true), Some(&config_images), None);
         let (status, error) = status_from_failures(failures);
 
         assert_eq!(status, "partial");
@@ -8766,7 +10868,8 @@ mod tests {
     fn chutes_without_verified_gpu_is_failed() {
         let config_images =
             vec!["registry.chutes.ai/chutes/sglang@sha256:".to_string() + &"11".repeat(32)];
-        let failures = chutes_failure_reasons(true, true, false, Some(true), Some(&config_images));
+        let failures =
+            chutes_failure_reasons(true, true, false, Some(true), Some(&config_images), None);
         let (status, error) = status_from_failures(failures);
 
         assert_eq!(status, "failed");
@@ -9609,6 +11712,24 @@ mod tests {
     }
 
     #[test]
+    fn tsme_off_snp_report_passes_tcb_with_an_explanation() {
+        let mut target = test_target("nanogpt", "nanogpt-model");
+        target.check_type = "nanogpt".to_string();
+        let mut output = CheckOutput::ok("verified");
+        output.snp = Some(verified_router_snp());
+        let gates = derive_verification_gates(&target, &output);
+        assert!(matches!(gates.tcb.state, GateState::Verified));
+        assert!(!gates.tcb.detail.as_deref().unwrap_or("").contains("TSME"));
+
+        output.snp.as_mut().unwrap().platform_tsme = false;
+        let gates = derive_verification_gates(&target, &output);
+        assert!(matches!(gates.hardware.state, GateState::Verified));
+        assert!(matches!(gates.tcb.state, GateState::Verified));
+        assert!(gates.tcb.detail.as_deref().unwrap_or("").contains("TSME"));
+        assert!(!crate::policy::Policy::default().snp.require_tsme);
+    }
+
+    #[test]
     fn policy_rejection_keeps_the_authenticated_quote_and_fails_only_the_tcb_gate() {
         let mut target = test_target("nanogpt", "nanogpt-model");
         target.check_type = "nanogpt".to_string();
@@ -9746,6 +11867,106 @@ mod tests {
         let gates = derive_verification_gates(&near, &intel);
         assert!(matches!(gates.hardware.state, GateState::Verified));
         assert!(matches!(gates.tcb.state, GateState::Outdated));
+    }
+
+    #[test]
+    fn amd_baseline_is_informational_only_for_gates_status_and_tier() {
+        let mut target = test_target("tinfoil", "tinfoil-enclave");
+        target.check_type = "tinfoil".to_string();
+
+        let behind_baseline = crate::snp::AmdBaseline {
+            verdict: crate::snp::AmdBaselineVerdict::Behind,
+            generation: "Turin".to_string(),
+            variant: Some("Turin C1".to_string()),
+            summary: "behind AMD latest: snp 5 < 8 (AMD-SB-3059)".to_string(),
+            reference_note: "AMD-published TCB values tracked by policy".to_string(),
+            tcbs: crate::snp::AmdBaselineTcbs {
+                current: vec![crate::snp::AmdBaselineComponent {
+                    component: crate::snp::AmdBaselineComponentKind::Snp,
+                    actual: 5,
+                    reference: Some(8),
+                    source: Some("AMD-SB-3059".to_string()),
+                    verdict: crate::snp::AmdBaselineComponentVerdict::Below,
+                    unmet_bulletins: vec![crate::snp::AmdBaselineUnmet {
+                        bulletin: "AMD-SB-3059".to_string(),
+                        value: 8,
+                    }],
+                }],
+                reported: Vec::new(),
+                committed: Vec::new(),
+                launch: Vec::new(),
+            },
+        };
+
+        let output = |amd_baseline: Option<crate::snp::AmdBaseline>| {
+            let mut output = CheckOutput::ok("verified");
+            let mut snp = verified_router_snp();
+            snp.tcb_endorsed_minimum = Some(
+                "Tinfoil-endorsed minimum (provider-endorsed, not AMD-published) of signed \
+                 platform policy \"amd-turin-prod\" (platform-v0.1.15): fmc>=1 bl>=1 tee>=1 \
+                 snp>=4 ucode>=82"
+                    .to_string(),
+            );
+            snp.amd_baseline = amd_baseline;
+            output.snp = Some(snp);
+            output.tls_matches = Some(true);
+            apply_tcb_out_of_date(&mut output);
+            output
+        };
+        let with = output(Some(behind_baseline.clone()));
+        let without = output(None);
+        let gates_with = derive_verification_gates(&target, &with);
+        let gates_without = derive_verification_gates(&target, &without);
+        assert_eq!(
+            serde_json::to_value(&gates_with).unwrap(),
+            serde_json::to_value(&gates_without).unwrap()
+        );
+        assert!(matches!(gates_with.tcb.state, GateState::Verified));
+        assert!(gates_with
+            .tcb
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Tinfoil-endorsed"));
+        assert_eq!(with.status, without.status);
+        assert_eq!(with.error, without.error);
+        assert_eq!(
+            classify_trust_tier(&target.check_type, Some(true), None, &gates_with, &with.status),
+            classify_trust_tier(
+                &target.check_type,
+                Some(true),
+                None,
+                &gates_without,
+                &without.status
+            )
+        );
+
+        let output = |amd_baseline: Option<crate::snp::AmdBaseline>| {
+            let mut output = CheckOutput::ok("verified");
+            let mut snp = verified_router_snp();
+            snp.tcb_out_of_date = Some(
+                "Genoa B1 platform TCB is below the AMD-published minimum: \
+                 AMD-SB-3027 (Low) requires microcode >= 0x56"
+                    .to_string(),
+            );
+            snp.amd_baseline = amd_baseline;
+            output.snp = Some(snp);
+            output.tls_matches = Some(true);
+            apply_tcb_out_of_date(&mut output);
+            output
+        };
+        let with = output(Some(behind_baseline));
+        let without = output(None);
+        assert_eq!(
+            serde_json::to_value(&derive_verification_gates(&target, &with)).unwrap(),
+            serde_json::to_value(&derive_verification_gates(&target, &without)).unwrap()
+        );
+        assert!(matches!(
+            derive_verification_gates(&target, &with).tcb.state,
+            GateState::Outdated
+        ));
+        assert_eq!(with.status, "partial");
+        assert_eq!(with.error, without.error);
     }
 
     #[test]

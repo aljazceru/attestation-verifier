@@ -25,6 +25,12 @@ pub struct MapleNitroResult {
     pub public_key_usable: bool,
 }
 
+impl MapleNitroResult {
+    pub fn authenticated(&self) -> bool {
+        self.cert_chain_verified && self.signature_verified
+    }
+}
+
 pub async fn verify(nonce: &str) -> Result<MapleNitroResult, VerifyError> {
     let source_url = format!("{MAPLE_ENCLAVE_BASE_URL}/attestation/{}", nonce);
 
@@ -193,8 +199,7 @@ pub struct MapleV2SessionResult {
 
 impl MapleV2SessionResult {
     pub fn bindings_verified(&self) -> bool {
-        self.attestation.cert_chain_verified
-            && self.attestation.signature_verified
+        self.attestation.authenticated()
             && self.attestation.nonce_verified
             && self.user_data_binds_client_key
             && self.attestation.public_key_usable
@@ -261,12 +266,12 @@ struct SessionResponse {
 
 /// `/v2/request` is never called: the session is dropped and the enclave expires it.
 pub async fn verify_v2_session() -> Result<MapleV2SessionResult, VerifyError> {
-    use rand::RngCore;
+    use rand::Rng;
 
     let mut challenge = [0u8; HANDSHAKE_CHALLENGE_BYTES];
-    rand::rngs::OsRng.fill_bytes(&mut challenge);
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut challenge);
     let mut client_key_bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut client_key_bytes);
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut client_key_bytes);
     let client_secret = x25519_dalek::StaticSecret::from(client_key_bytes);
     let client_public_key = x25519_dalek::PublicKey::from(&client_secret);
 
@@ -506,17 +511,88 @@ pub struct MapleEvidence {
     pub pcr0_pinned: bool,
     pub pcr0_pin_reason: Option<String>,
     pub session: Option<MapleV2SessionResult>,
-    pub session_pcr0_pinned: bool,
+    pub build: Option<crate::ghattest::AttestationProvenance>,
+    pub build_gap: Option<String>,
 }
 
 impl MapleEvidence {
     pub fn session_verified(&self) -> bool {
-        self.session_pcr0_pinned
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.bindings_verified())
+        self.pcr0_pinned && self.session_binding() == Some(true)
     }
+
+    /// `None` when the bindings held but the build comparison lacks evidence.
+    pub fn session_binding(&self) -> Option<bool> {
+        match self.session.as_ref().filter(|session| session.bindings_verified()) {
+            Some(session) => same_build(&session.attestation, &self.document),
+            None => Some(false),
+        }
+    }
+}
+
+/// Whether two documents attest the same enclave image (PCR0-2). Only the public document's PCR0 is
+/// pinned, so a session from another image proves nothing about it.
+pub fn same_build(a: &MapleNitroResult, b: &MapleNitroResult) -> Option<bool> {
+    if !(a.authenticated() && b.authenticated()) {
+        return None;
+    }
+    let pcr = |document: &MapleNitroResult, index: usize| {
+        document.pcrs.get(&index).filter(|value| value.len() == 96).cloned()
+    };
+    let pairs = [0, 1, 2].map(|index| pcr(a, index).zip(pcr(b, index)));
+    if pairs.iter().flatten().any(|(a, b)| a != b) {
+        return Some(false);
+    }
+    pairs.iter().all(Option::is_some).then_some(true)
+}
+
+const MAPLE_REPOSITORY: &str = "MaplePrivacyLabs/Maple";
+const MAPLE_RELEASE_WORKFLOW: &str = ".github/workflows/opensecret-eif-release.yml";
+
+/// The `pcr.json` Maple's release workflow attests, rebuilt byte for byte.
+fn release_pcr_json(document: &MapleNitroResult) -> Option<Vec<u8>> {
+    let pcr = |index: usize| {
+        document
+            .pcrs
+            .get(&index)
+            .filter(|value| value.len() == 96 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    Some(
+        format!(
+            "{{\n  \"HashAlgorithm\": \"Sha384 {{ ... }}\",\n  \"PCR0\": \"{}\",\n  \"PCR1\": \"{}\",\n  \"PCR2\": \"{}\"\n}}\n",
+            pcr(0)?,
+            pcr(1)?,
+            pcr(2)?
+        )
+        .into_bytes(),
+    )
+}
+
+pub async fn verify_build(
+    document: &MapleNitroResult,
+    lookup: &impl crate::ghattest::AttestationLookup,
+) -> Result<crate::ghattest::AttestationProvenance, String> {
+    let pcr_json = release_pcr_json(document).ok_or("the document lacks SHA-384 PCR0-2")?;
+    crate::evidence::record_bytes(
+        "maple-release-pcrs",
+        "application/json",
+        None,
+        &pcr_json,
+        std::collections::BTreeMap::new(),
+    );
+    let rule = crate::policy::ImageProvenanceRule {
+        image_repository: format!("{MAPLE_REPOSITORY} pcr.json"),
+        github_repository: MAPLE_REPOSITORY.to_string(),
+        workflow: MAPLE_RELEASE_WORKFLOW.to_string(),
+        git_ref: "refs/heads/master".to_string(),
+        signer_workflow: None,
+    };
+    let build = crate::ghattest::verify_file_attestation(&pcr_json, &rule, lookup)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !build.commit_certified {
+        return Err("the signing certificate does not name the source commit".to_string());
+    }
+    Ok(build)
 }
 
 struct NitroAttestationDoc {
@@ -1509,17 +1585,20 @@ mod tests {
 
     #[test]
     fn session_from_an_unpinned_enclave_is_not_verified() {
-        let (attestation, session_id) = fully_bound_session_attestation();
+        let (mut attestation, session_id) = fully_bound_session_attestation();
+        attestation.pcrs = (0..=2).map(|index| (index, format!("{index}a").repeat(48))).collect();
         let session = verified_session_transcript(attestation.clone(), &session_id);
         let mut evidence = MapleEvidence {
             document: attestation,
             pcr0_pinned: true,
             pcr0_pin_reason: None,
             session: Some(session),
-            session_pcr0_pinned: true,
+            build: None,
+            build_gap: None,
         };
+        assert_eq!(evidence.session_binding(), Some(true));
         assert!(evidence.session_verified());
-        evidence.session_pcr0_pinned = false;
+        evidence.pcr0_pinned = false;
         assert!(!evidence.session_verified());
     }
 

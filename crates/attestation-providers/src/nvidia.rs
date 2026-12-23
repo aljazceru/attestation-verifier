@@ -219,6 +219,7 @@ async fn try_nras_attest(
         expected_claims_version: NRAS_CLAIMS_VERSION,
         nonce_case_insensitive: false,
         expiry_grace_secs: 60,
+        null_measurement_records_fail: true,
         now_secs: chrono::Utc::now().timestamp(),
     };
     let findings = core_nvidia::appraise_overall(&facts, &policy);

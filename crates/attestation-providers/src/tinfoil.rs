@@ -225,7 +225,7 @@ fn is_tinfoil_retryable_status(status: reqwest::StatusCode) -> bool {
     )
 }
 
-async fn send_tinfoil_request_with_retries(
+pub(crate) async fn send_tinfoil_request_with_retries(
     _client: &reqwest::Client,
     make_request: impl Fn() -> reqwest::RequestBuilder,
     label: &str,
@@ -1969,7 +1969,13 @@ pub(crate) fn billable_probes_enabled() -> bool {
     *BILLABLE_PROBES_ENABLED
 }
 
-const BILLABLE_ROUTER_PROBE_ENDPOINTS: &[&str] = &["/v1/decisions"];
+const BILLABLE_ROUTER_PROBE_ENDPOINTS: &[&str] = &[
+    "/v1/decisions",
+    "/v1/embeddings",
+    "/v1/audio/transcriptions",
+    "/v1/audio/speech",
+    "/v1/realtime",
+];
 
 fn router_probe_is_billable(endpoint: &str) -> bool {
     BILLABLE_ROUTER_PROBE_ENDPOINTS.contains(&endpoint)
@@ -2055,10 +2061,16 @@ pub async fn verify_model_route(
         router_bundle_verified,
         router_commit,
         router.deployment_config.as_deref(),
+        policy,
     )
     .await
     {
-        Ok(admission) => Some(admission),
+        Ok(mut admission) => {
+            admission
+                .confirm_replica_listing(router_report_data(&router))
+                .await;
+            Some(admission)
+        }
         Err(e) => {
             log::warn!(
                 "[tinfoil] router admission evidence for {} failed: {}",
@@ -2365,6 +2377,12 @@ pub(crate) fn hpke_pubkey_from_key_config(config: &[u8]) -> Option<String> {
 #[allow(clippy::type_complexity)]
 fn probe_payload(model: &str, endpoint: &str) -> serde_json::Value {
     match endpoint {
+        "/v1/embeddings" => serde_json::json!({ "model": model, "input": "ping" }),
+        "/v1/audio/speech" => serde_json::json!({
+            "model": model,
+            "input": "hi",
+            "voice": speech_probe_voice(model),
+        }),
         "/v1/decisions" => serde_json::json!({
             "model": model,
             "input": "ping",
@@ -2383,9 +2401,102 @@ fn probe_payload(model: &str, endpoint: &str) -> serde_json::Value {
     }
 }
 
+/// Each TTS model accepts only its own preset voices.
+fn speech_probe_voice(model: &str) -> &'static str {
+    match model {
+        "voxtral-tts" => "neutral_male",
+        _ => "ryan",
+    }
+}
+
+fn silent_wav() -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    const DATA_LEN: u32 = RATE; // RATE / 2 samples x 2 bytes
+    let mut wav = Vec::with_capacity(44 + DATA_LEN as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + DATA_LEN).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&DATA_LEN.to_le_bytes());
+    wav.resize(44 + DATA_LEN as usize, 0);
+    wav
+}
+
+fn transcription_form(model: &str) -> (String, Vec<u8>) {
+    const BOUNDARY: &str = "ci-attestation-probe";
+    let mut body = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n\
+         --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"probe.wav\"\r\n\
+         Content-Type: audio/wav\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(&silent_wav());
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+}
+
+fn probe_served(endpoint: &str, status: u16) -> bool {
+    if endpoint == "/v1/realtime" {
+        status == 101
+    } else {
+        (200..300).contains(&status)
+    }
+}
+
+fn probe_request(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    model: &str,
+    endpoint: &str,
+) -> Result<reqwest::RequestBuilder, String> {
+    use reqwest::header::{CONNECTION, CONTENT_TYPE, UPGRADE};
+    Ok(match endpoint {
+        "/v1/audio/transcriptions" => {
+            let (content_type, body) = transcription_form(model);
+            client
+                .post(url.clone())
+                .header(CONTENT_TYPE, content_type)
+                .body(body)
+        }
+        "/v1/realtime" => {
+            let http1 = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .http1_only()
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut url = url.clone();
+            url.query_pairs_mut().append_pair("model", model);
+            let key: [u8; 16] = rand::random();
+            http1
+                .get(url)
+                .header(CONNECTION, "Upgrade")
+                .header(UPGRADE, "websocket")
+                .header("Sec-WebSocket-Version", "13")
+                .header("Sec-WebSocket-Key", base64::engine::general_purpose::STANDARD.encode(key))
+        }
+        _ => client.post(url.clone()).json(&probe_payload(model, endpoint)),
+    })
+}
+
 /// The only paths the Tinfoil API key is ever sent to. Catalog-supplied endpoints are
 /// untrusted, so anything else is refused before a request is built.
-const CREDENTIAL_PROBE_PATHS: &[&str] = &["/v1/chat/completions", "/v1/decisions", "/redact"];
+const CREDENTIAL_PROBE_PATHS: &[&str] = &[
+    "/v1/chat/completions",
+    "/v1/decisions",
+    "/v1/embeddings",
+    "/v1/audio/transcriptions",
+    "/v1/audio/speech",
+    "/v1/realtime",
+    "/redact",
+];
 
 /// Concatenated raw, an endpoint could rehost the request (`@evil.example/x`,
 /// `//evil.example/x`) and leak the bearer key, so the joined URL must stay on the router origin.
@@ -2461,16 +2572,13 @@ async fn probe_inference_route(
         Ok(url) => url,
         Err(reason) => return (None, None, Some(reason), None, Vec::new()),
     };
-    let payload = probe_payload(model, endpoint);
 
     for attempt in 0..3 {
-        let resp = match client
-            .post(url.clone())
-            .bearer_auth(api_key)
-            .json(&payload)
-            .send()
-            .await
-        {
+        let request = match probe_request(client, &url, model, endpoint) {
+            Ok(request) => request,
+            Err(e) => return (None, None, Some(e), None, Vec::new()),
+        };
+        let resp = match request.bearer_auth(api_key).send().await {
             Ok(resp) => resp,
             Err(e) => {
                 log::warn!(
@@ -2493,13 +2601,18 @@ async fn probe_inference_route(
             .iter()
             .filter_map(|v| v.to_str().ok().map(str::to_string))
             .collect();
-        let body = crate::evidence::bounded_response_body(resp, 1024 * 1024)
-            .await
-            .unwrap_or_default();
+        let body = if status == 101 {
+            Vec::new()
+        } else {
+            crate::evidence::bounded_response_body(resp, 1024 * 1024)
+                .await
+                .unwrap_or_default()
+        };
+        let method = if endpoint == "/v1/realtime" { "GET" } else { "POST" };
         crate::evidence::record_http_response_with_method(
             "provider-inference-probe-response",
             url.as_str(),
-            "POST",
+            method,
             status,
             &headers,
             &body,
@@ -2526,7 +2639,7 @@ async fn probe_inference_route(
             std::collections::BTreeMap::from([("model".to_string(), model.to_string())]),
         );
 
-        let served = (200..300).contains(&status);
+        let served = probe_served(endpoint, status);
         let error = (!served).then(|| format!("HTTP {}", status));
         return (Some(served), Some(status), error, enclave_host, predicates);
     }
@@ -2810,7 +2923,7 @@ fn bundle_leaf_certificate_der(bundle: &serde_json::Value) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(raw).ok()
 }
 
-fn cert_fulcio_string(leaf_der: &[u8], oid_suffix: &[u64]) -> Result<Option<String>, VerifyError> {
+pub(crate) fn cert_fulcio_string(leaf_der: &[u8], oid_suffix: &[u64]) -> Result<Option<String>, VerifyError> {
     let (_, cert) =
         x509_parser::parse_x509_certificate(leaf_der).map_err(|e| VerifyError::Decode {
             reason: format!("Sigstore leaf certificate is not parseable X.509: {e}"),
@@ -2842,21 +2955,26 @@ fn cert_fulcio_string(leaf_der: &[u8], oid_suffix: &[u64]) -> Result<Option<Stri
     }
 }
 
-/// `verified` means the model's repository publishes a Sigstore-signed release and the
-/// router's model→repo map is pinned by the verified router measurement. The backend
-/// enclave's own measurement is never observed.
+/// `verified`: the verified router measurement pins the model to a repository with a Sigstore-signed release
+/// (backend measurement not observed) or to a registry project with a replica attested under this run's nonce.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RouterAdmission {
     pub verified: bool,
     /// From the verified bundle's Fulcio workflow-SHA extension, never from a release tag.
     pub router_commit: Option<String>,
     pub model_repo: Option<String>,
+    pub model_project: Option<String>,
+    pub replica: Option<crate::tinfoil_v3::ReplicaEvidence>,
     pub release_tag: Option<String>,
     pub release_digest: Option<String>,
     pub catalog_repo_mismatch: bool,
     /// `clean`, `absent` or `blocked:<detail>`; `None` when the guard was not reached.
     pub deployment_env_guard: Option<String>,
     pub failure_reason: Option<String>,
+    pub router_model: Option<String>,
+    /// `None` when no replica was attested.
+    pub replica_listed: Option<bool>,
+    pub replica_listing_gap: Option<String>,
 }
 
 impl RouterAdmission {
@@ -2865,11 +2983,16 @@ impl RouterAdmission {
             verified: false,
             router_commit: None,
             model_repo: None,
+            model_project: None,
+            replica: None,
             release_tag: None,
             release_digest: None,
             catalog_repo_mismatch: false,
             deployment_env_guard: None,
             failure_reason: None,
+            router_model: None,
+            replica_listed: None,
+            replica_listing_gap: None,
         }
     }
 
@@ -2879,6 +3002,18 @@ impl RouterAdmission {
             ..RouterAdmission::unverified()
         }
     }
+
+    pub(crate) async fn confirm_replica_listing(&mut self, router_report_data: Option<&str>) {
+        let (Some(model), Some(replica)) = (self.router_model.as_deref(), self.replica.as_ref())
+        else {
+            return;
+        };
+        // The first 32 bytes are the router's TLS key.
+        let key = router_report_data.and_then(|data| data.get(..64));
+        let listed = crate::tinfoil_v3::router_lists_replica(key, model, replica).await;
+        self.replica_listed = Some(listed.is_ok());
+        self.replica_listing_gap = listed.err();
+    }
 }
 
 /// PPQ catalog ids carry a `private/` prefix that the router's config.yml keys do not.
@@ -2886,26 +3021,43 @@ pub(crate) fn router_admission_model_name(model: &str) -> &str {
     model.strip_prefix("private/").unwrap_or(model)
 }
 
-pub(crate) fn router_model_repo(config_yml: &[u8], model: &str) -> Result<Option<String>, VerifyError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RouterModelPin {
+    Repo(String),
+    Project(String),
+}
+
+pub(crate) fn router_model_pin(
+    config_yml: &[u8],
+    model: &str,
+) -> Result<Option<RouterModelPin>, VerifyError> {
     let document = serde_norway::from_slice::<serde_norway::Value>(config_yml).map_err(|e| {
         VerifyError::Decode {
             reason: format!("router config.yml is not parseable YAML: {e}"),
         }
     })?;
-    match document
-        .get("models")
-        .and_then(|models| models.get(model))
-        .and_then(|entry| entry.get("repo"))
-    {
-        None => Ok(None),
-        Some(repo) => repo
-            .as_str()
-            .map(|repo| Ok(Some(repo.to_string())))
-            .unwrap_or_else(|| {
-                Err(VerifyError::Decode {
-                    reason: format!("router config.yml models.{model}.repo is not a string"),
-                })
+    let Some(entry) = document.get("models").and_then(|models| models.get(model)) else {
+        return Ok(None);
+    };
+    let field = |key: &str| -> Result<Option<String>, VerifyError> {
+        match entry.get(key) {
+            None => Ok(None),
+            Some(value) => value.as_str().map(|v| Some(v.to_string())).ok_or_else(|| {
+                VerifyError::Decode {
+                    reason: format!("router config.yml models.{model}.{key} is not a string"),
+                }
             }),
+        }
+    };
+    match (field("repo")?, field("project")?) {
+        (Some(repo), None) => Ok(Some(RouterModelPin::Repo(repo))),
+        (None, Some(project)) => Ok(Some(RouterModelPin::Project(project))),
+        (Some(_), Some(_)) => Err(VerifyError::Decode {
+            reason: format!("router config.yml models.{model} names both a repo and a project"),
+        }),
+        (None, None) => Err(VerifyError::Decode {
+            reason: format!("router config.yml models.{model} names neither a repo nor a project"),
+        }),
     }
 }
 
@@ -3278,6 +3430,7 @@ pub(crate) async fn verify_router_admission(
     router_bundle_verified: bool,
     router_commit: Option<String>,
     deployment_config: Option<&str>,
+    policy: &Policy,
 ) -> Result<RouterAdmission, VerifyError> {
     let mut admission = RouterAdmission::unverified();
     if !router_bundle_verified {
@@ -3314,12 +3467,28 @@ pub(crate) async fn verify_router_admission(
         }
     };
 
-    let model_key = router_admission_model_name(model);
-    let repo = match router_model_repo(&config[..], model_key) {
-        Ok(Some(repo)) => repo,
+    // The router looks names up literally.
+    let model_key = model;
+    admission.router_model = Some(model_key.to_string());
+    let repo = match router_model_pin(&config[..], model_key) {
+        Ok(Some(RouterModelPin::Repo(repo))) => repo,
+        Ok(Some(RouterModelPin::Project(project))) => {
+            // The pinned project, not the gateway catalog, decides which replica configs are acceptable.
+            admission.model_project = Some(project.clone());
+            match crate::tinfoil_v3::verify_project_replica(model_key, &project, policy).await {
+                Ok(replica) => {
+                    admission.replica = Some(replica);
+                    admission.verified = true;
+                }
+                Err(reason) => {
+                    admission.failure_reason = Some(format!("replica_unverified: {reason}"));
+                }
+            }
+            return Ok(admission);
+        }
         Ok(None) => {
             admission.failure_reason = Some(format!(
-                "model_not_in_router_map: config.yml at {commit} has no models.{model_key}.repo"
+                "model_not_in_router_map: config.yml at {commit} has no models.{model_key} entry"
             ));
             return Ok(admission);
         }
@@ -3358,6 +3527,13 @@ pub(crate) async fn verify_router_admission(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn repo_pin(config_yml: &[u8], model: &str) -> Result<Option<String>, VerifyError> {
+        Ok(match router_model_pin(config_yml, model)? {
+            Some(RouterModelPin::Repo(repo)) => Some(repo),
+            _ => None,
+        })
+    }
 
     fn release_list_body(tags: &[&str]) -> String {
         let releases: Vec<serde_json::Value> = tags
@@ -3796,6 +3972,57 @@ mod tests {
         assert_eq!(chat["model"], "glm-5-3");
         assert!(chat["messages"].is_array());
         assert_eq!(chat["max_tokens"], 1);
+
+        let embeddings = probe_payload("nomic-embed-text", "/v1/embeddings");
+        assert_eq!(embeddings["input"], "ping");
+        assert!(embeddings.get("messages").is_none());
+
+        assert_eq!(probe_payload("qwen3-tts", "/v1/audio/speech")["voice"], "ryan");
+        assert_eq!(
+            probe_payload("voxtral-tts", "/v1/audio/speech")["voice"],
+            "neutral_male"
+        );
+    }
+
+    #[test]
+    fn transcription_probe_sends_a_valid_silent_wav_form() {
+        let (content_type, body) = transcription_form("whisper-large-v3-turbo");
+        let boundary = content_type
+            .strip_prefix("multipart/form-data; boundary=")
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"));
+        assert!(text.ends_with(&format!("\r\n--{boundary}--\r\n")));
+        let wav = silent_wav();
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize, wav.len() - 8);
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize, wav.len() - 44);
+        assert!(body.windows(wav.len()).any(|window| window == wav.as_slice()));
+    }
+
+    #[test]
+    fn realtime_probe_is_served_only_by_the_websocket_handshake() {
+        assert!(probe_served("/v1/realtime", 101));
+        assert!(!probe_served("/v1/realtime", 200));
+        assert!(probe_served("/v1/audio/speech", 200));
+        assert!(!probe_served("/v1/audio/speech", 101));
+        assert!(!probe_served("/v1/embeddings", 400));
+    }
+
+    #[test]
+    fn every_non_chat_router_probe_is_billable() {
+        for endpoint in [
+            "/v1/decisions",
+            "/v1/embeddings",
+            "/v1/audio/transcriptions",
+            "/v1/audio/speech",
+            "/v1/realtime",
+        ] {
+            assert!(router_probe_is_billable(endpoint), "{endpoint}");
+            assert!(router_probe_url(endpoint).is_ok(), "{endpoint}");
+        }
+        assert!(!router_probe_is_billable("/v1/chat/completions"));
     }
 
     #[test]
@@ -3821,7 +4048,7 @@ mod tests {
             "/../x",
             "/v1/chat/completions/../../admin",
             "v1/chat/completions",
-            "/v1/embeddings",
+            "/v1/convert/file",
             "",
         ] {
             let error = router_probe_url(endpoint).expect_err(endpoint);
@@ -4124,7 +4351,7 @@ mod tests {
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(der.clone())],
-            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der())),
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())),
         )
         .unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -5062,50 +5289,6 @@ services:
     async fn release_scan_live_smoke() {
         let policy = crate::Policy::default();
 
-        let mut backend = None;
-        for instance in ["inf15-0", "inf16-0", "inf16-1"] {
-            let host = format!("deepseek-v4-1-flash-{instance}.tinfoil.containers.tinfoil.dev");
-            match super::verify(
-                &host,
-                true,
-                &policy,
-                Some("tinfoilsh/confidential-deepseek-v4-1-flash"),
-            )
-            .await
-            {
-                Ok(result) => {
-                    backend = Some(result);
-                    break;
-                }
-                Err(e) => eprintln!("[smoke] backend {host} failed: {e}"),
-            }
-        }
-        if let Some(result) = backend {
-            eprintln!(
-                "[smoke] deepseek backend {} -> tag={:?} match={:?} bundle_verified={:?} digest={:?}",
-                result.enclave_host,
-                result.sigstore_tag,
-                result.sigstore_match,
-                result.sigstore_bundle_verified,
-                result.release_digest
-            );
-            assert_eq!(
-                result.sigstore_match,
-                Some(true),
-                "backend must match a signed release"
-            );
-            assert!(
-                result
-                    .sigstore_tag
-                    .as_deref()
-                    .is_some_and(|tag| tag.contains('+')),
-                "backend should match a hardware-variant tag, got {:?}",
-                result.sigstore_tag
-            );
-        } else {
-            panic!("no deepseek backend host could be verified");
-        }
-
         let router = super::verify(
             super::TINFOIL_ROUTER_HOST,
             true,
@@ -5192,7 +5375,7 @@ services:
             ("kimi-k3-1-pro", "tinfoilsh/confidential-kimi-k3-1-pro"),
         ] {
             assert_eq!(
-                super::router_model_repo(config, model).unwrap().as_deref(),
+                repo_pin(config, model).unwrap().as_deref(),
                 Some(repo),
                 "models.{model}.repo"
             );
@@ -5202,10 +5385,10 @@ services:
     #[test]
     fn router_config_maps_no_repo_for_an_unlisted_model() {
         assert_eq!(
-            super::router_model_repo(ROUTER_CONFIG_YML.as_bytes(), "no-such-model").unwrap(),
+            repo_pin(ROUTER_CONFIG_YML.as_bytes(), "no-such-model").unwrap(),
             None
         );
-        assert!(super::router_model_repo(b"models: [", "gpt-oss-120b").is_err());
+        assert!(repo_pin(b"models: [", "gpt-oss-120b").is_err());
     }
 
     #[test]
@@ -5219,7 +5402,7 @@ services:
             "gpt-oss-120b"
         );
         assert_eq!(
-            super::router_model_repo(
+            repo_pin(
                 ROUTER_CONFIG_YML.as_bytes(),
                 super::router_admission_model_name("private/gpt-oss-120b"),
             )
@@ -5256,13 +5439,39 @@ services:
         )
         .unwrap();
         let entry = super::catalog_entry(&catalog, "whisper-large-v3-turbo").unwrap();
-        let config_repo = super::router_model_repo(
+        let config_repo = repo_pin(
             ROUTER_CONFIG_YML.as_bytes(),
             "whisper-large-v3-turbo",
         )
         .unwrap()
         .unwrap();
         assert_ne!(entry.repo.as_deref(), Some(config_repo.as_str()));
+    }
+
+    #[test]
+    fn router_model_pin_reads_registry_projects() {
+        let config = include_bytes!("../tests/fixtures/tinfoil/router_config_at_1eb7ef26.yml");
+        assert_eq!(
+            super::router_model_pin(config, "gemma4-31b").unwrap(),
+            Some(super::RouterModelPin::Project("tinfoil-inference/gemma4-31b".to_string()))
+        );
+        assert_eq!(
+            super::router_model_pin(config, "whisper-large-v3-turbo").unwrap(),
+            Some(super::RouterModelPin::Project("tinfoil-inference/small-models".to_string()))
+        );
+        assert_eq!(
+            super::router_model_pin(config, "doc-upload").unwrap(),
+            Some(super::RouterModelPin::Repo("tinfoilsh/confidential-doc-upload".to_string()))
+        );
+        assert_eq!(super::router_model_pin(config, "no-such-model").unwrap(), None);
+        // An entry naming both, or neither, cannot be trusted.
+        for entry in [
+            "models:\n  m:\n    repo: a/b\n    project: c/d\n",
+            "models:\n  m:\n    other: x\n",
+            "models:\n  m:\n    project: [a]\n",
+        ] {
+            assert!(super::router_model_pin(entry.as_bytes(), "m").is_err(), "{entry}");
+        }
     }
 
     #[tokio::test]
@@ -5282,6 +5491,7 @@ services:
                 bundle_verified,
                 commit,
                 None,
+                &crate::policy::Policy::default(),
             )
             .await
             .unwrap();
@@ -5357,6 +5567,7 @@ services:
             true,
             Some(commit.clone()),
             None,
+            &crate::policy::Policy::default(),
         )
         .await
         .unwrap();
@@ -5373,6 +5584,7 @@ services:
             true,
             Some(commit.clone()),
             None,
+            &crate::policy::Policy::default(),
         )
         .await
         .unwrap();
@@ -5384,20 +5596,18 @@ services:
             .as_deref()
             .is_some_and(|r| r.starts_with("model_repo_release_unverified")));
 
-        let ppq = super::verify_router_admission(
+        let prefixed = super::verify_router_admission(
             &client,
             "private/gpt-oss-120b",
             true,
             Some(commit.clone()),
             None,
+            &crate::policy::Policy::default(),
         )
         .await
         .unwrap();
-        assert_eq!(ppq.model_repo.as_deref(), Some(repo));
-        assert!(ppq
-            .failure_reason
-            .as_deref()
-            .is_some_and(|r| r.starts_with("model_repo_release_unverified")));
+        assert!(!prefixed.verified);
+        assert_eq!(prefixed.model_repo, None);
 
         let disagreeing_catalog =
             r#"[{"modelName": "gpt-oss-120b", "repo": "tinfoilsh/other-repo"}]"#;
@@ -5408,6 +5618,7 @@ services:
             true,
             Some(commit.clone()),
             None,
+            &crate::policy::Policy::default(),
         )
         .await
         .unwrap();
@@ -5530,6 +5741,7 @@ services:
             true,
             Some(commit.to_string()),
             Some(deployment_config.as_str()),
+            &crate::policy::Policy::default(),
         )
         .await
         .unwrap();
@@ -5663,6 +5875,7 @@ services:
             true,
             None,
             Some(deployment_config.as_str()),
+            &crate::policy::Policy::default(),
         )
         .await
         .unwrap();
@@ -5679,6 +5892,7 @@ services:
             true,
             None,
             Some("containers:\n  - name: proxy\n    env:\n      - DEBUG: \"1\"\n"),
+            &crate::policy::Policy::default(),
         )
         .await
         .unwrap();

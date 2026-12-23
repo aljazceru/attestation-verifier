@@ -1,0 +1,17 @@
+{
+  "_comment": "Public binding material captured live from cloud-api.near.ai (2026-12-05, model z-ai/glm-5.3-flash, provider=near, include_tls_fingerprint=true; public attestation data, no secrets). Gateway report_data is the HTTP field; candidate report_data is read from the candidate quote. All hash-form bindings verified against the quotes.",
+  "nonce": "58d0def2bc60391a8e5a454f026bfcfc97ef4e4f32dc0860cd97176a8be0ee34",
+  "gateway": {
+    "signing_algo": "ed25519",
+    "signing_address": "40599fb284f43953bb356b09080fd803c960fc10285ad90eca462ca711ad4acb",
+    "tls_cert_fingerprint": "73862c254372091cc6895b900111503860694f8916ebf0c63b18d245ba8ba5ad",
+    "report_data": "aea6f7b5e1a1ec8e693e2adfb96f866c74b0c7a4dbb17a599ca5a7449352e40a58d0def2bc60391a8e5a454f026bfcfc97ef4e4f32dc0860cd97176a8be0ee34"
+  },
+  "candidate": {
+    "signing_algo": "ed25519",
+    "signing_address": "5a0210f2442c79355784f9de021985429561da5bacc3a4424b01ac52b7e0caff",
+    "signing_public_key": "5a0210f2442c79355784f9de021985429561da5bacc3a4424b01ac52b7e0caff",
+    "tls_cert_fingerprint": "aaf70a60f0e55a3cfcdb3d58142a25e34b620c85e2d796e91edfd9086ca09b27",
+    "report_data": "befd8b988a8e3cc39d2dab14021f6bac91bb47633d38dc2f5c56db56a061b41158d0def2bc60391a8e5a454f026bfcfc97ef4e4f32dc0860cd97176a8be0ee34"
+  }
+}

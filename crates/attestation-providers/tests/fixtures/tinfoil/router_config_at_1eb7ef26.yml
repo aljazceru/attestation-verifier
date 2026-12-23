@@ -1,0 +1,72 @@
+# Trust anchors only (requires a router release).
+# Live config with domain and settings is set in the tinfoil backend.
+
+models:
+  nomic-embed-text:
+    project: tinfoil-inference/small-models
+
+  qwen-embed-text:
+    project: tinfoil-inference/small-models
+
+  doc-upload:
+    repo: tinfoilsh/confidential-doc-upload
+
+  whisper-large-v3-turbo:
+    project: tinfoil-inference/small-models
+
+  voxtral-small-24b:
+    project: tinfoil-inference/voxtral-small-24b
+
+  voxtral-mini-4b-realtime:
+    project: tinfoil-inference/small-models
+
+  nemotron-3-diarization:
+    project: tinfoil-inference/small-models
+
+  voxtral-tts:
+    project: tinfoil-inference/small-models
+
+  llama3-3-70b:
+    project: tinfoil-inference/llama3-3-70b
+
+  glm-5-3:
+    project: tinfoil-inference/glm-5-3
+
+  inkling-2-small:
+    project: tinfoil-inference/inkling-2-small
+
+  gpt-oss-120b:
+    project: tinfoil-inference/gpt-oss-120b
+
+  gpt-oss-safeguard-120b:
+    project: tinfoil-inference/gpt-oss-safeguard-120b
+
+  qwen3-tts:
+    project: tinfoil-inference/small-models
+
+  deepseek-v4-1-flash:
+    project: tinfoil-inference/deepseek-v4-1-flash
+
+  deepseek-v4-1-flash-1214:
+    project: tinfoil-inference/deepseek-v4-1-flash-1214
+
+  kimi-k3-1-pro:
+    project: tinfoil-inference/kimi-k3-1-pro
+
+  websearch:
+    repo: tinfoilsh/confidential-websearch
+
+  gemma4-31b:
+    project: tinfoil-inference/gemma4-31b
+
+  pii-filter:
+    repo: tinfoilsh/confidential-pii-cpu
+
+  decision-large:
+    project: tinfoil-inference/decision-models
+
+  decision-medium:
+    project: tinfoil-inference/decision-models
+
+  decision-small:
+    project: tinfoil-inference/decision-models

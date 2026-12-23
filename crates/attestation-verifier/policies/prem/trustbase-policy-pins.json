@@ -1,0 +1,22 @@
+{
+  "trustbase_url": "https://trustbase.prem.io",
+  "identity_repository": "prem-research/trustbase",
+  "identity_workflow": ".github/workflows/release.yml",
+  "oidc_issuer": "https://token.actions.githubusercontent.com",
+  "mirrored_release": "v1.1.11",
+  "mirrored_at": "2026-12-14",
+  "policies": {
+    "tdx": {
+      "subject": "/tdx/policy.rego",
+      "sha256": "470c42b3b82fbadf40b92382525123b64b023dfb066f159ac303bb197a21be5b"
+    },
+    "sev": {
+      "subject": "/sev/policy.rego",
+      "sha256": "802b20d2ee6c177e552efa5cac381796aa8461e2f48c03ce93c41f592f13678e"
+    },
+    "nvidia": {
+      "subject": "/nvidia/policy.rego",
+      "sha256": "23403163723e25372dc5efdb5f496c680bf27cbccc4769f509d0f1a65cdcc020"
+    }
+  }
+}

@@ -141,11 +141,45 @@ pub struct EndorsedPlatformInfo {
     pub iommu_write_safe: Option<bool>,
 }
 
+/// Unknown components are refused so a component this code does not compare is never read as met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndorsedTcb {
+    pub fmc_spl: Option<u8>,
+    pub bl_spl: u8,
+    pub tee_spl: u8,
+    pub snp_spl: u8,
+    pub ucode_spl: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct EndorsedMinimums {
+    pub tcb: EndorsedTcb,
+    pub launch_tcb: Option<EndorsedTcb>,
+}
+
+impl EndorsedMinimums {
+    /// A malformed minimum yields `None` and must not invalidate the artifact's PLATFORM_INFO.
+    fn from_signed(
+        minimum_tcb: Option<serde_json::Value>,
+        minimum_launch_tcb: Option<serde_json::Value>,
+    ) -> Option<Self> {
+        let tcb = serde_json::from_value(minimum_tcb?).ok()?;
+        let launch_tcb = match minimum_launch_tcb {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(serde_json::from_value(value).ok()?),
+        };
+        Some(Self { tcb, launch_tcb })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PlatformEndorsements {
     pub tag: String,
     pub machines: std::collections::BTreeMap<String, String>,
     pub policies: std::collections::BTreeMap<String, EndorsedPlatformInfo>,
+    /// Only policies whose signed minimums parsed cleanly.
+    pub minimum_tcbs: std::collections::BTreeMap<String, EndorsedMinimums>,
 }
 
 #[derive(serde::Deserialize)]
@@ -160,6 +194,10 @@ struct EndorsementPolicy {
 #[derive(serde::Deserialize)]
 struct EndorsementSevSnp {
     platform_info: EndorsedPlatformInfo,
+    #[serde(default)]
+    minimum_tcb: Option<serde_json::Value>,
+    #[serde(default)]
+    minimum_launch_tcb: Option<serde_json::Value>,
 }
 
 /// The caller must already have verified the signed artifact.
@@ -169,16 +207,24 @@ pub fn parse_platform_endorsements_predicate(
 ) -> Result<PlatformEndorsements> {
     let parsed: EndorsementPredicate = serde_json::from_slice(predicate)
         .map_err(|err| invalid(format!("invalid platform endorsements predicate: {err}")))?;
+    let mut policies = std::collections::BTreeMap::new();
+    let mut minimum_tcbs = std::collections::BTreeMap::new();
+    for (name, policy) in parsed.policies {
+        let Some(sev_snp) = policy.sev_snp else {
+            continue;
+        };
+        if let Some(minimums) =
+            EndorsedMinimums::from_signed(sev_snp.minimum_tcb, sev_snp.minimum_launch_tcb)
+        {
+            minimum_tcbs.insert(name.clone(), minimums);
+        }
+        policies.insert(name, sev_snp.platform_info);
+    }
     Ok(PlatformEndorsements {
         tag: tag.into(),
         machines: parsed.machines,
-        policies: parsed
-            .policies
-            .into_iter()
-            .filter_map(|(name, policy)| {
-                policy.sev_snp.map(|sev_snp| (name, sev_snp.platform_info))
-            })
-            .collect(),
+        policies,
+        minimum_tcbs,
     })
 }
 

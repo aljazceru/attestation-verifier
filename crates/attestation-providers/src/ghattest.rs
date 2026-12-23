@@ -40,9 +40,12 @@ pub struct AttestationProvenance {
     pub source_repository: String,
     pub source_commit: String,
     pub workflow: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner_environment: Option<String>,
+    pub commit_certified: bool,
 }
 
-pub(crate) trait AttestationLookup {
+pub trait AttestationLookup {
     async fn fetch_attestations(
         &self,
         github_repository: &str,
@@ -243,7 +246,10 @@ async fn verify_with_lookup(
             }
         }
         match provenance_from_statement(&statement, rule, &identity) {
-            Ok(provenance) => return Ok(provenance),
+            Ok(provenance) => match with_certificate_claims(provenance, bundle) {
+                Ok(provenance) => return Ok(provenance),
+                Err(reason) => rejection = Some(reason),
+            },
             Err(AttestationError::NotVerified { reason }) => rejection = Some(reason),
             Err(lookup_err) => return Err(lookup_err),
         }
@@ -255,10 +261,74 @@ async fn verify_with_lookup(
     })
 }
 
+pub(crate) async fn verify_file_attestation(
+    artifact: &[u8],
+    rule: &ImageProvenanceRule,
+    lookup: &impl AttestationLookup,
+) -> Result<AttestationProvenance, AttestationError> {
+    use sha2::Digest;
+
+    struct KnownBytes<'a, L>(&'a L, &'a [u8]);
+    impl<L: AttestationLookup> AttestationLookup for KnownBytes<'_, L> {
+        async fn fetch_attestations(
+            &self,
+            github_repository: &str,
+            digest: &str,
+        ) -> Result<Vec<serde_json::Value>, AttestationError> {
+            self.0.fetch_attestations(github_repository, digest).await
+        }
+        async fn fetch_manifest(
+            &self,
+            _image: &crate::registry::ImageDigestRef,
+        ) -> Result<Option<Vec<u8>>, AttestationError> {
+            Ok(Some(self.1.to_vec()))
+        }
+        async fn verify_bundle(
+            &self,
+            bundle: &serde_json::Value,
+            manifest: &[u8],
+            identity: &str,
+        ) -> Result<(), AttestationError> {
+            self.0.verify_bundle(bundle, manifest, identity).await
+        }
+    }
+
+    let parsed = crate::registry::ImageDigestRef {
+        registry: "github.com".to_string(),
+        repository: rule.image_repository.clone(),
+        digest: format!("sha256:{}", hex::encode(sha2::Sha256::digest(artifact))),
+    };
+    verify_with_lookup(&parsed, rule, &KnownBytes(lookup, artifact)).await
+}
+
 fn dsse_statement(bundle: &serde_json::Value) -> Option<serde_json::Value> {
     let payload = bundle.pointer("/dsseEnvelope/payload")?.as_str()?;
     let bytes = B64.decode(payload).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// Fulcio's "Runner Environment" and "Source Repository Digest" claims.
+const FULCIO_RUNNER_ENVIRONMENT: &[u64] = &[1, 3, 6, 1, 4, 1, 57264, 1, 11];
+const FULCIO_SOURCE_DIGEST: &[u64] = &[1, 3, 6, 1, 4, 1, 57264, 1, 13];
+
+/// The workflow writes the statement; GitHub's identity service fills in the certificate. Where both
+/// name the source commit they must agree.
+fn with_certificate_claims(
+    mut provenance: AttestationProvenance,
+    bundle: &serde_json::Value,
+) -> Result<AttestationProvenance, String> {
+    match crate::tinfoil::bundle_fulcio_string(bundle, FULCIO_SOURCE_DIGEST) {
+        Some(commit) if commit != provenance.source_commit => {
+            return Err(format!(
+                "statement source commit {} is not the certificate's {commit}",
+                provenance.source_commit
+            ))
+        }
+        certified => provenance.commit_certified = certified.is_some(),
+    }
+    provenance.runner_environment =
+        crate::tinfoil::bundle_fulcio_string(bundle, FULCIO_RUNNER_ENVIRONMENT);
+    Ok(provenance)
 }
 
 /// The statement's bundle must already have verified under `identity`.
@@ -309,18 +379,21 @@ fn provenance_from_statement(
         .and_then(|deps| {
             deps.iter().find_map(|dep| {
                 let uri = dep["uri"].as_str()?;
-                if uri.starts_with(&format!("git+{repository}")) {
+                if uri == format!("git+{repository}@{git_ref}") {
                     dep["digest"]["gitCommit"].as_str()
                 } else {
                     None
                 }
             })
         })
+        .filter(|commit| commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| not_verified("statement names no source commit".to_string()))?;
     Ok(AttestationProvenance {
         source_repository: rule.github_repository.clone(),
         source_commit: commit.to_string(),
         workflow: builder.to_string(),
+        runner_environment: None,
+        commit_certified: false,
     })
 }
 
@@ -1175,5 +1248,219 @@ mod tests {
             provenance.source_commit,
             "ea4560831e503c6ce34d18739476a71ac6e9a9de"
         );
+    }
+
+    struct MapleBundle;
+    impl AttestationLookup for MapleBundle {
+        async fn fetch_attestations(
+            &self,
+            _repository: &str,
+            _digest: &str,
+        ) -> Result<Vec<serde_json::Value>, AttestationError> {
+            Ok(vec![serde_json::from_str(include_str!(
+                "../tests/fixtures/maple/eif-build-attestation-901a1650.json"
+            ))
+            .unwrap()])
+        }
+        async fn fetch_manifest(
+            &self,
+            _image: &crate::registry::ImageDigestRef,
+        ) -> Result<Option<Vec<u8>>, AttestationError> {
+            unreachable!("a release file needs no registry")
+        }
+        async fn verify_bundle(
+            &self,
+            bundle: &serde_json::Value,
+            manifest: &[u8],
+            identity: &str,
+        ) -> Result<(), AttestationError> {
+            verify_offline(bundle, manifest, identity)
+                .await
+                .map_err(|reason| AttestationError::NotVerified { reason })
+        }
+    }
+
+    #[tokio::test]
+    async fn maple_running_pcrs_match_the_signed_release_build() {
+        let pcrs = [(0, "422ed1b43837fc3acc0ce40dfb44378d1c90722b875e49b09b82de416d1dda4818305a19056e7829704b428520355bdf"), (1, "bc67af8ae9cb82a9d9e39f939e39294d7a3f03a4bc8d3b5a5ea3efa47e9ee23f35fa5a1d4f865bda8b5e0f64d1828ceb"), (2, "fb7fe92039521b877fb7570aae9cc6d481c7fcae1ff466c76219568f015b5e584045c57c6bbaf1a9eceebded41888ef6")].map(|(i, v)| (i, v.to_string()));
+        let mut document = crate::maple::MapleNitroResult {
+            source_url: String::new(),
+            module_id: String::new(),
+            digest: "SHA384".to_string(),
+            timestamp: 0,
+            pcrs: pcrs.into_iter().collect(),
+            cert_chain_verified: true,
+            signature_verified: true,
+            nonce_verified: true,
+            has_public_key: false,
+            public_key_hex: None,
+            user_data_hex: None,
+            public_key_usable: false,
+        };
+        let build = crate::maple::verify_build(&document, &MapleBundle).await.unwrap();
+        assert_eq!(build.source_commit, "901a16509b3092d287f790c13c8a9aa1f2525f1d");
+        assert_eq!(build.runner_environment.as_deref(), Some("self-hosted"));
+
+        document.pcrs.insert(2, "00".repeat(48));
+        assert!(crate::maple::verify_build(&document, &MapleBundle).await.is_err());
+        document.pcrs.remove(&2);
+        assert!(crate::maple::verify_build(&document, &MapleBundle).await.is_err());
+    }
+
+    const COMPOSE_MANAGER_MANIFEST: &[u8] =
+        include_bytes!("../tests/fixtures/ghattest/nearai-compose-manager-manifest.json");
+    const COMPOSE_MANAGER_IDENTITY: &str =
+        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master";
+
+    /// Uses the trusted root shipped in the pinned `sigstore` crate; no TUF fetch.
+    async fn verify_offline(
+        bundle: &serde_json::Value,
+        manifest: &[u8],
+        identity: &str,
+    ) -> Result<(), String> {
+        let trust_root =
+            sigstore::trust::sigstore::SigstoreTrustRoot::from_trusted_root_json_unchecked(
+                include_bytes!("../tests/fixtures/ghattest/sigstore-trusted-root.json"),
+            )
+            .unwrap();
+        crate::c8s::verify_release_signature_with_root(
+            manifest,
+            &serde_json::to_vec(bundle).unwrap(),
+            identity,
+            trust_root,
+        )
+        .await
+        .expect("bundle parses and the trust root loads")
+    }
+
+    fn uv_bundle() -> serde_json::Value {
+        let json: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/ghattest/astral-sh-uv-attestation.json"
+        ))
+        .unwrap();
+        json["attestations"][0]["bundle"].clone()
+    }
+
+    /// The recorded bundle was logged in Rekor with an empty envelope `keyid`, which GitHub does not serve back.
+    #[tokio::test]
+    async fn recorded_compose_manager_bundle_verifies_for_its_manifest_and_identity() {
+        use sha2::Digest;
+        assert_eq!(
+            hex::encode(sha2::Sha256::digest(COMPOSE_MANAGER_MANIFEST)),
+            LIVE_DIGEST
+        );
+        let bundle = live_bundle();
+        assert_eq!(
+            verify_offline(&bundle, COMPOSE_MANAGER_MANIFEST, COMPOSE_MANAGER_IDENTITY).await,
+            Ok(())
+        );
+
+        let mut other_manifest = COMPOSE_MANAGER_MANIFEST.to_vec();
+        other_manifest[20] ^= 1;
+        assert!(
+            verify_offline(&bundle, &other_manifest, COMPOSE_MANAGER_IDENTITY)
+                .await
+                .is_err(),
+            "the bundle must not verify for another manifest"
+        );
+        assert!(
+            verify_offline(
+                &bundle,
+                COMPOSE_MANAGER_MANIFEST,
+                "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/dev",
+            )
+            .await
+            .is_err(),
+            "the bundle must not verify under another ref's identity"
+        );
+    }
+
+    #[tokio::test]
+    async fn tampered_compose_manager_bundle_is_rejected() {
+        let entry = "/verificationMaterial/tlogEntries/0";
+        let uv = uv_bundle();
+        let flip_base64 = |value: &mut serde_json::Value, index: usize| {
+            let mut bytes = B64.decode(value.as_str().unwrap()).unwrap();
+            let index = index.min(bytes.len() - 1);
+            bytes[index] ^= 1;
+            *value = B64.encode(bytes).into();
+        };
+        let bump = |value: &mut serde_json::Value| {
+            let n: i64 = value.as_str().unwrap().parse().unwrap();
+            *value = (n + 1).to_string().into();
+        };
+        type Tamper<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
+        let cases: Vec<(&str, Tamper)> = vec![
+            (
+                "statement byte changed",
+                Box::new(|b| flip_base64(&mut b["dsseEnvelope"]["payload"], 200)),
+            ),
+            (
+                "signature changed",
+                Box::new(|b| flip_base64(&mut b["dsseEnvelope"]["signatures"][0]["sig"], 40)),
+            ),
+            (
+                "another workflow's certificate",
+                Box::new(|b| {
+                    b["verificationMaterial"]["certificate"] =
+                        uv["verificationMaterial"]["certificate"].clone()
+                }),
+            ),
+            (
+                "another log entry",
+                Box::new(|b| *b.pointer_mut(entry).unwrap() = uv.pointer(entry).unwrap().clone()),
+            ),
+            (
+                // One second later is still inside the certificate's
+                // validity; only Rekor's signature tells the two apart.
+                "integrated time not the one Rekor signed",
+                Box::new(|b| bump(&mut b.pointer_mut(entry).unwrap()["integratedTime"])),
+            ),
+            (
+                "log index not the one Rekor signed",
+                Box::new(|b| bump(&mut b.pointer_mut(entry).unwrap()["logIndex"])),
+            ),
+            (
+                "signed entry timestamp changed",
+                Box::new(|b| {
+                    flip_base64(
+                        &mut b.pointer_mut(entry).unwrap()["inclusionPromise"]
+                            ["signedEntryTimestamp"],
+                        40,
+                    )
+                }),
+            ),
+            (
+                "signed entry timestamp removed",
+                Box::new(|b| {
+                    b.pointer_mut(entry)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("inclusionPromise");
+                }),
+            ),
+            (
+                "entry body not the one Rekor signed",
+                Box::new(|b| {
+                    let body = &mut b.pointer_mut(entry).unwrap()["canonicalizedBody"];
+                    let text = String::from_utf8(B64.decode(body.as_str().unwrap()).unwrap())
+                        .unwrap()
+                        .replace(r#""kind":"dsse","#, r#""kind":"dsse", "#);
+                    *body = B64.encode(text).into();
+                }),
+            ),
+        ];
+        for (name, tamper) in cases {
+            let mut bundle = live_bundle();
+            tamper(&mut bundle);
+            assert_ne!(bundle, live_bundle(), "{name}: the case changes the bundle");
+            assert!(
+                verify_offline(&bundle, COMPOSE_MANAGER_MANIFEST, COMPOSE_MANAGER_IDENTITY)
+                    .await
+                    .is_err(),
+                "{name}: must be rejected"
+            );
+        }
     }
 }

@@ -38,8 +38,8 @@ pub fn certificate_public_key_fp(der: &[u8]) -> Result<String, TlsPinError> {
     let cert = x509_cert::Certificate::from_der(der)
         .map_err(|e| TlsPinError::InvalidCertificate(e.to_string()))?;
     let spki = cert
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|e| TlsPinError::InvalidCertificate(e.to_string()))?;
     Ok(hex::encode(Sha256::digest(spki)))
@@ -214,7 +214,7 @@ pub mod test_util {
             params.is_ca = rcgen::IsCa::NoCa;
             params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
             params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial]));
-            let cert = params.signed_by(&key, &ca, &key).unwrap();
+            let cert = params.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ca.der(), &key).unwrap()).unwrap();
             (cert.der().to_vec(), key.serialize_der())
         };
         TestPki {

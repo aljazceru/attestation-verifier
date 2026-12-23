@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use x509_parser::extensions::{GeneralName, ParsedExtension};
 use x509_parser::pem::parse_x509_pem;
@@ -102,15 +103,9 @@ pub async fn verify_model(
         .ok()
         .or_else(|| std::env::var("GH_TOKEN").ok());
 
-    let source_url = model
-        .map(|model| {
-            format!(
-                "{}?model={}",
-                PPQ_ATTESTATION_URL,
-                urlencoding::encode(model)
-            )
-        })
-        .unwrap_or_else(|| PPQ_ATTESTATION_URL.to_string());
+    // PPQ's client takes its encryption key from this address, without naming
+    // a model, so that is the bundle to check.
+    let source_url = PPQ_ATTESTATION_URL.to_string();
 
     verify_with_one_refresh(
         || fetch_ppq_bundle(&client, &source_url),
@@ -243,17 +238,21 @@ async fn verify_ppq_bundle(
     let router_bundle_verified =
         code.bundle_verified && code.measurement_matches && code.digest_matches;
     let admission = match model {
-        Some(model) => Some(
-            match crate::tinfoil::verify_router_admission(
-                &client,
-                model,
+        Some(model) => Some(match upstream_model(client, model).await {
+            Ok(upstream) => match crate::tinfoil::verify_router_admission(
+                client,
+                &upstream,
                 router_bundle_verified,
                 code.router_commit.clone(),
                 code.deployment_config.as_deref(),
+                policy,
             )
             .await
             {
-                Ok(admission) => admission,
+                Ok(mut admission) => {
+                    admission.confirm_replica_listing(Some(&snp.report_data)).await;
+                    admission
+                }
                 Err(e) => {
                     log::warn!(
                         "[ppq] router admission evidence for {} failed: {}",
@@ -265,7 +264,10 @@ async fn verify_ppq_bundle(
                     ))
                 }
             },
-        ),
+            Err(reason) => crate::tinfoil::RouterAdmission::failed(format!(
+                "upstream_model_unknown: {reason}"
+            )),
+        }),
         None => None,
     };
 
@@ -291,6 +293,79 @@ async fn verify_ppq_bundle(
         admission,
         source_url: source_url.to_string(),
     })
+}
+
+const PPQ_MODELS_URL: &str = "https://api.ppq.ai/v1/models";
+
+static PPQ_CATALOG: Mutex<Option<Arc<serde_json::Value>>> = Mutex::new(None);
+
+async fn upstream_model(client: &reqwest::Client, model: &str) -> Result<String, String> {
+    let cached = PPQ_CATALOG.lock().ok().and_then(|cache| cache.clone());
+    let catalog = match cached {
+        Some(catalog) => catalog,
+        None => {
+            let resp = client
+                .get(PPQ_MODELS_URL)
+                .header("User-Agent", "attestation-verifier")
+                .send()
+                .await
+                .map_err(|e| format!("PPQ model catalog request failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("PPQ model catalog returned HTTP {}", resp.status()));
+            }
+            let body = crate::evidence::bounded_response_body(resp, 16 * 1024 * 1024)
+                .await
+                .map_err(|e| format!("PPQ model catalog read failed: {e}"))?;
+            let catalog = Arc::new(
+                serde_json::from_slice::<serde_json::Value>(&body)
+                    .map_err(|_| "PPQ model catalog is not JSON".to_string())?,
+            );
+            if let Ok(mut cache) = PPQ_CATALOG.lock() {
+                *cache = Some(Arc::clone(&catalog));
+            }
+            catalog
+        }
+    };
+    let (entry, upstream) = upstream_from_catalog(&catalog, model)?;
+    crate::evidence::record_bytes(
+        "provider-catalog-entry",
+        "application/json",
+        Some(PPQ_MODELS_URL),
+        entry.to_string().as_bytes(),
+        std::collections::BTreeMap::new(),
+    );
+    Ok(upstream)
+}
+
+fn upstream_from_catalog<'a>(
+    catalog: &'a serde_json::Value,
+    model: &str,
+) -> Result<(&'a serde_json::Value, String), String> {
+    let well_formed = |name: &str| {
+        !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    };
+    if !model.strip_prefix("private/").is_some_and(well_formed) {
+        return Err(format!("{model} is not a private-mode model id"));
+    }
+    let mut found: Option<(&serde_json::Value, &str)> = None;
+    for entry in catalog["data"].as_array().into_iter().flatten() {
+        let chat = entry.get("type").is_none_or(|kind| kind.as_str() == Some("chat"));
+        if entry["id"].as_str() != Some(model) || !chat {
+            continue;
+        }
+        let upstream = entry["upstream_model"]
+            .as_str()
+            .filter(|name| well_formed(name))
+            .unwrap_or_else(|| crate::tinfoil::router_admission_model_name(model));
+        if found.is_some_and(|(_, first)| first != upstream) {
+            return Err(format!("PPQ's model catalog lists {model} for two different models"));
+        }
+        found = Some((entry, upstream));
+    }
+    let (entry, upstream) =
+        found.ok_or_else(|| format!("PPQ's model catalog does not list {model} for private chat"))?;
+    Ok((entry, upstream.to_string()))
 }
 
 async fn router_tls_capture(domain: &str) -> Option<crate::tls::TlsLeafCapture> {
@@ -701,6 +776,26 @@ fn dsse_payload(bundle: &serde_json::Value) -> Result<serde_json::Value, VerifyE
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_checked_model_is_the_one_ppq_encrypts_requests_for() {
+        let catalog = serde_json::json!({"data": [
+            {"id": "deepseek-v4-1-flash", "upstream_model": "public-model"},
+            {"id": "private/deepseek-v4-1-flash", "upstream_model": "deepseek-v4-1-flash-1214"},
+            {"id": "private/gemma4-31b"},
+            {"id": "private/odd", "upstream_model": "../x"},
+            {"id": "private/voice", "type": "audio"},
+            {"id": "private/twice", "type": "chat", "upstream_model": "a"},
+            {"id": "private/twice", "upstream_model": "b"},
+        ]});
+        let upstream = |model: &str| super::upstream_from_catalog(&catalog, model).map(|(_, name)| name);
+        assert_eq!(upstream("private/deepseek-v4-1-flash").unwrap(), "deepseek-v4-1-flash-1214");
+        assert_eq!(upstream("private/gemma4-31b").unwrap(), "gemma4-31b");
+        assert_eq!(upstream("private/odd").unwrap(), "odd");
+        for unusable in ["private/unlisted", "private/voice", "private/twice", "deepseek-v4-1-flash"] {
+            assert!(upstream(unusable).is_err(), "{unusable}");
+        }
+    }
+
     #[tokio::test]
     async fn release_downloads_reject_unsafe_origins_instead_of_reusing_api_client() {
         use std::io::{Read, Write};
@@ -791,7 +886,7 @@ mod tests {
         let mut params = rcgen::CertificateParams::new(vec![cn.to_string()]).unwrap();
         params.is_ca = rcgen::IsCa::NoCa;
         params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial]));
-        params.signed_by(key, &ca, key).unwrap().der().to_vec()
+        params.signed_by(key, &rcgen::Issuer::from_ca_cert_der(ca.der(), key).unwrap()).unwrap().der().to_vec()
     }
 
     fn capture_with_leaf(leaf_der: Vec<u8>) -> crate::tls::TlsLeafCapture {

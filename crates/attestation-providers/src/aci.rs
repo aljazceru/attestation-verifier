@@ -606,12 +606,12 @@ pub mod test_util {
         let e2ee = SigningKey::from_bytes((&[9u8; 32]).into()).unwrap();
         let identity_public = identity
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let e2ee_public = e2ee
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let e2ee_address = format!(

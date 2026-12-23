@@ -2,6 +2,8 @@
 
 pub mod aci;
 pub mod c8s;
+pub mod c8s_chain;
+pub mod chutes;
 pub mod error;
 pub mod evidence;
 pub mod ghattest;
@@ -16,6 +18,7 @@ pub mod registry;
 pub mod snp;
 pub mod tdx;
 pub mod tinfoil;
+pub mod tinfoil_v3;
 pub mod tls;
 pub mod venice;
 
