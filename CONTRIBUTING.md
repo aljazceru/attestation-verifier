@@ -6,9 +6,8 @@
 cargo test --workspace
 ```
 
-GitHub Actions runs formatting, Clippy, the full test suite and a release build on every
-push and pull request (`.github/workflows/ci.yml`). Run the same checks locally before you
-open a pull request.
+Run formatting (`cargo fmt --all -- --check`), Clippy, the full test suite and a release
+build locally before you open a pull request.
 
 Rules for tests:
 
