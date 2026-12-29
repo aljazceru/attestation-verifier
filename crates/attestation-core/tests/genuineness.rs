@@ -31,7 +31,10 @@ fn nonce() -> Vec<u8> {
 }
 
 fn good_privatemode_case() -> (snp_coordinator::CoordinatorEvidence, Vec<u8>) {
-    (snp_coordinator::parse(&attestation_document()).unwrap(), nonce())
+    (
+        snp_coordinator::parse(&attestation_document()).unwrap(),
+        nonce(),
+    )
 }
 
 #[test]
@@ -81,7 +84,11 @@ fn test_ca_cert(name: &str) -> x509_cert::Certificate {
     x509_cert::Certificate::from_der(&test_ca_fixture(name)).unwrap()
 }
 
-fn embedded_crl_decision(root: &str, leaf: &str, crl: &str) -> std::result::Result<bool, attestation_core::Error> {
+fn embedded_crl_decision(
+    root: &str,
+    leaf: &str,
+    crl: &str,
+) -> std::result::Result<bool, attestation_core::Error> {
     let root_cert = test_ca_cert(root);
     let leaf_cert = test_ca_cert(leaf);
     attestation_core::snp::check_embedded_crl(

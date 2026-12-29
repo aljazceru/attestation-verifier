@@ -277,12 +277,17 @@ pub fn endorsed_platform_info_mismatches(
     .collect()
 }
 
-pub fn parse(bytes: &[u8]) -> Result<SnpEvidence> {
-    if bytes.len() != REPORT_BYTES {
+fn ensure_report_bytes(report: &[u8]) -> Result<()> {
+    if report.len() != REPORT_BYTES {
         return Err(invalid(format!(
             "SEV-SNP report must be {REPORT_BYTES} bytes"
         )));
     }
+    Ok(())
+}
+
+pub fn parse(bytes: &[u8]) -> Result<SnpEvidence> {
+    ensure_report_bytes(bytes)?;
     Ok(SnpEvidence {
         report: bytes.to_vec(),
     })
@@ -407,9 +412,9 @@ fn vcek_chain_tcb(vcek: &x509_cert::Certificate) -> Result<ChainTcb> {
 fn vcek_chain_hwid(vcek: &x509_cert::Certificate) -> Result<Vec<u8>> {
     let value = cert_extension(vcek, "1.3.6.1.4.1.3704.1.4")
         .ok_or_else(|| crate::Error::InvalidCertificate("VCEK HWID extension missing".into()))?;
-    if value.len() == 66 && value[..2] == [0x04, 0x40] {
-        Ok(value[2..].to_vec())
-    } else if value.len() == 10 && value[..2] == [0x04, 0x08] {
+    if (value.len() == 66 && value[..2] == [0x04, 0x40])
+        || (value.len() == 10 && value[..2] == [0x04, 0x08])
+    {
         Ok(value[2..].to_vec())
     } else if value.len() == 64 || value.len() == 8 {
         Ok(value.to_vec())
@@ -435,6 +440,7 @@ pub fn authenticate_with_chain(
     input: &ChainAuthenticateInput<'_>,
 ) -> Result<SnpFacts> {
     let report = evidence.report.as_slice();
+    ensure_report_bytes(report)?;
     let report_version = validate_report_version(report)?;
     if le_u32(report, 52)? != 1 {
         return Err(invalid("unsupported SEV-SNP report signature algorithm"));
@@ -541,6 +547,7 @@ pub fn authenticate_with_chain(
 
 pub fn authenticate(evidence: &SnpEvidence, input: &SnpAuthenticateInput<'_>) -> Result<SnpFacts> {
     let report = evidence.report.as_slice();
+    ensure_report_bytes(report)?;
     let report_version = validate_report_version(report)?;
     if le_u32(report, 52)? != 1 {
         return Err(invalid("unsupported SEV-SNP report signature algorithm"));
@@ -1059,6 +1066,7 @@ pub fn validate_report_version(report: &[u8]) -> Result<u32> {
 }
 
 pub fn verify_report_reserved_fields(report: &[u8], version: u32) -> Result<()> {
+    ensure_report_bytes(report)?;
     let reserved_ranges = if version == 2 {
         [
             76..80,
@@ -1263,6 +1271,7 @@ fn check_tcb_ext(
 }
 
 fn report_signature(report: &[u8]) -> Result<Vec<u8>> {
+    ensure_report_bytes(report)?;
     let mut signature = Vec::with_capacity(96);
     for range in [672..744, 744..816] {
         let limb = &report[range];

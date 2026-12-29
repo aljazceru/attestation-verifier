@@ -1,11 +1,11 @@
 //! Shared NVIDIA detached EAT appraisal: vendor signatures, every GPU and strict claims.
 //! NRAS does the device-root, OCSP and RIM verification; this validates its signed results.
 
+use crate::error::VerifyError;
 use attestation_core::nvidia as core_nvidia;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use crate::error::VerifyError;
 
 #[cfg(test)]
 use sha2::{Digest, Sha256};
@@ -16,16 +16,23 @@ const GPU_NONCE_LEN: usize = 32;
 const JWT_MAX_SKEW_SECS: i64 = core_nvidia::NRAS_FUTURE_SKEW_SECS as i64;
 
 pub async fn verify_detached_eat(
-    client: &reqwest::Client, eat: &str, nonce: &[u8; 32],
+    client: &reqwest::Client,
+    eat: &str,
+    nonce: &[u8; 32],
 ) -> Result<DetachedEatAppraisal, VerifyError> {
-    let jwks = super::fetch_nras_jwks(client).await.map_err(|error| VerifyError::Collateral {
-        reason: format!("NVIDIA JWKS unavailable: {error}"),
-    })?;
+    let jwks = super::fetch_nras_jwks(client)
+        .await
+        .map_err(|error| VerifyError::Collateral {
+            reason: format!("NVIDIA JWKS unavailable: {error}"),
+        })?;
     appraise_detached_eat(eat, &jwks, nonce)
 }
 
-pub fn appraise_detached_eat(eat: &str, jwks: &Value, nonce: &[u8; 32])
-    -> Result<DetachedEatAppraisal, VerifyError> {
+pub fn appraise_detached_eat(
+    eat: &str,
+    jwks: &Value,
+    nonce: &[u8; 32],
+) -> Result<DetachedEatAppraisal, VerifyError> {
     appraise_detached_eat_at(eat, jwks, nonce, chrono::Utc::now().timestamp())
 }
 
@@ -83,17 +90,17 @@ pub(crate) fn appraise_detached_eat_at(
     expected_nonce: &[u8; GPU_NONCE_LEN],
     now_secs: i64,
 ) -> Result<DetachedEatAppraisal, VerifyError> {
-    let evidence = core_nvidia::parse_detached_eat(eat_text).map_err(|error| VerifyError::Decode {
-        reason: error.to_string(),
-    })?;
+    let evidence =
+        core_nvidia::parse_detached_eat(eat_text).map_err(|error| VerifyError::Decode {
+            reason: error.to_string(),
+        })?;
     let jwks_text = serde_json::to_string(jwks).map_err(|error| VerifyError::NvidiaJwt {
         reason: format!("NVIDIA JWKS could not be encoded: {error}"),
     })?;
-    let core_jwks = core_nvidia::NrasJwks::from_json(&jwks_text).map_err(|error| {
-        VerifyError::NvidiaJwt {
+    let core_jwks =
+        core_nvidia::NrasJwks::from_json(&jwks_text).map_err(|error| VerifyError::NvidiaJwt {
             reason: error.to_string(),
-        }
-    })?;
+        })?;
     let facts = core_jwks
         .authenticate(&evidence.overall_token, &evidence.gpu_tokens)
         .map_err(|error| VerifyError::NvidiaJwt {
@@ -112,7 +119,9 @@ pub(crate) fn appraise_detached_eat_at(
     };
     let findings = core_nvidia::appraise(&facts, &policy);
 
-    if findings.iter().any(legacy_decode_error) || malformed_overall_claim_types(&facts.overall.claims) {
+    if findings.iter().any(legacy_decode_error)
+        || malformed_overall_claim_types(&facts.overall.claims)
+    {
         return Err(VerifyError::NvidiaJwt {
             reason: "NVIDIA JWT failed required-claim or issuer validation".to_string(),
         });
@@ -161,9 +170,8 @@ pub(crate) fn appraise_detached_eat_at(
         .get("eat_nonce")
         .and_then(Value::as_str)
         .is_some_and(|nonce| nonce.eq_ignore_ascii_case(&expected_nonce_hex));
-    let nonce_matches = overall_nonce_matches
-        && !gpus.is_empty()
-        && gpus.iter().all(|gpu| gpu.nonce_matches);
+    let nonce_matches =
+        overall_nonce_matches && !gpus.is_empty() && gpus.iter().all(|gpu| gpu.nonce_matches);
 
     let submods = overall_claims.get("submods").and_then(Value::as_object);
     let declared: std::collections::BTreeSet<&str> = submods
@@ -261,13 +269,11 @@ fn classify_finding(
             failures.push("x-nvidia-overall-att-result is not true".to_string())
         }
         F::MissingExp => failures.push("overall: no exp claim".to_string()),
-        F::MalformedTimeClaim { claim } => {
-            match *claim {
-                "exp" => failures.push("overall: no exp claim".to_string()),
-                "nbf" => gaps.push("overall: no nbf claim".to_string()),
-                _ => gaps.push("overall: no iat claim".to_string()),
-            }
-        }
+        F::MalformedTimeClaim { claim } => match *claim {
+            "exp" => failures.push("overall: no exp claim".to_string()),
+            "nbf" => gaps.push("overall: no nbf claim".to_string()),
+            _ => gaps.push("overall: no iat claim".to_string()),
+        },
         F::Expired { exp } => failures.push(format!("overall: token expired at {exp}")),
         F::NotYetValid { claim, value } => {
             if *claim == "iat" {
@@ -300,9 +306,9 @@ fn classify_finding(
         F::EmptyGpuSet => failures.push("detached EAT contains no GPU claims".to_string()),
 
         F::GpuMissingEatNonce { module } | F::GpuEatNonceMismatch { module, .. } => {
-            gpu_entry(gpu_messages, module)
-                .0
-                .push(format!("{module}: eat_nonce does not bind the verifier nonce"));
+            gpu_entry(gpu_messages, module).0.push(format!(
+                "{module}: eat_nonce does not bind the verifier nonce"
+            ));
         }
         F::GpuMissingIssuer { module } => gpu_entry(gpu_messages, module)
             .1
@@ -327,7 +333,11 @@ fn classify_finding(
         F::GpuExpired { module, exp } => gpu_entry(gpu_messages, module)
             .0
             .push(format!("{module}: token expired at {exp}")),
-        F::GpuNotYetValid { module, claim, value } => {
+        F::GpuNotYetValid {
+            module,
+            claim,
+            value,
+        } => {
             let message = if *claim == "iat" {
                 format!("{module}: iat {value} is more than {JWT_MAX_SKEW_SECS}s in the future")
             } else {
@@ -359,16 +369,20 @@ fn classify_finding(
         F::GpuCertChainRevoked { module, chain } => gpu_entry(gpu_messages, module).0.push(
             format!("{module}: {chain} records a certificate revocation reason"),
         ),
-        F::GpuCertChainStatusInvalid { module, chain, status } => {
-            gpu_entry(gpu_messages, module).0.push(format!(
-                "{module}: {chain} cert-status is {status:?}, not \"valid\""
-            ))
-        }
-        F::GpuCertChainOcspStatusInvalid { module, chain, status } => {
-            gpu_entry(gpu_messages, module).0.push(format!(
-                "{module}: {chain} ocsp-status is {status:?}, not \"good\""
-            ))
-        }
+        F::GpuCertChainStatusInvalid {
+            module,
+            chain,
+            status,
+        } => gpu_entry(gpu_messages, module).0.push(format!(
+            "{module}: {chain} cert-status is {status:?}, not \"valid\""
+        )),
+        F::GpuCertChainOcspStatusInvalid {
+            module,
+            chain,
+            status,
+        } => gpu_entry(gpu_messages, module).0.push(format!(
+            "{module}: {chain} ocsp-status is {status:?}, not \"good\""
+        )),
         F::GpuCertChainOcspNonceMismatch { module, chain } => gpu_entry(gpu_messages, module)
             .0
             .push(format!("{module}: {chain} ocsp nonce does not match")),
@@ -387,12 +401,12 @@ fn classify_finding(
         F::GpuMissingDbgstat { module } => gpu_entry(gpu_messages, module)
             .1
             .push(format!("{module}: no dbgstat claim")),
-        F::GpuAttestationWarning { module } => gpu_entry(gpu_messages, module)
-            .0
-            .push(format!("{module}: token carries an x-nvidia-attestation-warning")),
-        F::GpuMismatchedMeasurementRecords { module } => gpu_entry(gpu_messages, module)
-            .0
-            .push(format!("{module}: token carries mismatched measurement records")),
+        F::GpuAttestationWarning { module } => gpu_entry(gpu_messages, module).0.push(format!(
+            "{module}: token carries an x-nvidia-attestation-warning"
+        )),
+        F::GpuMismatchedMeasurementRecords { module } => gpu_entry(gpu_messages, module).0.push(
+            format!("{module}: token carries mismatched measurement records"),
+        ),
 
         F::GpuMissingUeid { module } => gaps.push(format!(
             "{module} has no device identity; distinct-device coverage unproven"

@@ -231,11 +231,7 @@ fn precert_tbs(
     Ok(der_wrap(0x30, &rebuilt))
 }
 
-pub fn verify_sct(
-    cert_der: &[u8],
-    issuer_der: &[u8],
-    trusted_root: &Value,
-) -> Result<(), String> {
+pub fn verify_sct(cert_der: &[u8], issuer_der: &[u8], trusted_root: &Value) -> Result<(), String> {
     let cert =
         Certificate::from_der(cert_der).map_err(|e| format!("invalid SCT certificate: {e}"))?;
     let issuer =

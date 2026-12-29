@@ -349,7 +349,9 @@ mod tests {
     #[tokio::test]
     async fn matching_registry_manifest_bytes_verify() {
         use sha2::Digest as _;
-        let body = b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}".to_vec();
+        let body =
+            b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}"
+                .to_vec();
         let digest = hex::encode(sha2::Sha256::digest(&body));
         let addr = serve_https_once(body);
         let image = format!("127.0.0.1:{}/acme/model@sha256:{}", addr.port(), digest);

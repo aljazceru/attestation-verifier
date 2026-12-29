@@ -195,12 +195,11 @@ pub async fn verify_tdx_quote(
         policy_rejection: None,
     };
 
-    let appraisal = classify_tdx_qvl_status(&verified.status, &verified.advisory_ids).and_then(
-        |out_of_date| {
+    let appraisal =
+        classify_tdx_qvl_status(&verified.status, &verified.advisory_ids).and_then(|out_of_date| {
             check_tdx_policy(tee_tcb_svn, mr_seam, td_attributes, xfam, policy)?;
             Ok(out_of_date)
-        },
-    );
+        });
     match appraisal {
         Ok(out_of_date) => {
             result.tcb_out_of_date = out_of_date;
@@ -225,7 +224,10 @@ pub(crate) fn td_report_base(
         dcap_qvl::quote::Report::TD15(td) => Ok(&td.base),
         dcap_qvl::quote::Report::TD15Ex(td) if td.vmid == 0 => Ok(&td.base.base),
         dcap_qvl::quote::Report::TD15Ex(td) => Err(VerifyError::TdxQuote {
-            reason: format!("TDX 1.5ex report for partitioned TD VM {} not supported", td.vmid),
+            reason: format!(
+                "TDX 1.5ex report for partitioned TD VM {} not supported",
+                td.vmid
+            ),
         }),
         dcap_qvl::quote::Report::SgxEnclave(_) => Err(VerifyError::TdxQuote {
             reason: "SGX enclave reports not supported".to_string(),
@@ -295,7 +297,9 @@ fn check_tdx_policy(
 
     // DEBUG cannot be authorized even by a permissive operator mask.
     if td_attributes[0] & 1 != 0 {
-        return Err(VerifyError::Policy { reason: "TDATTRIBUTES DEBUG bit 0 must be clear".into() });
+        return Err(VerifyError::Policy {
+            reason: "TDATTRIBUTES DEBUG bit 0 must be clear".into(),
+        });
     }
     check_required_td_attributes(td_attributes, &policy.tdattributes_required)?;
     for (name, actual, allowed) in [
@@ -306,9 +310,12 @@ fn check_tdx_policy(
             let outside = *actual_byte & !*allowed_byte;
             if outside != 0 {
                 return Err(VerifyError::Policy {
-                    reason: format!("{name} disallowed bit {}: allowed {}, got {}",
+                    reason: format!(
+                        "{name} disallowed bit {}: allowed {}, got {}",
                         byte * 8 + outside.trailing_zeros() as usize,
-                        hex::encode(allowed), hex::encode(actual)),
+                        hex::encode(allowed),
+                        hex::encode(actual)
+                    ),
                 });
             }
         }
@@ -317,7 +324,10 @@ fn check_tdx_policy(
     Ok(())
 }
 
-pub(crate) fn check_required_td_attributes(actual: &[u8; 8], required: &[u8; 8]) -> Result<(), VerifyError> {
+pub(crate) fn check_required_td_attributes(
+    actual: &[u8; 8],
+    required: &[u8; 8],
+) -> Result<(), VerifyError> {
     for (byte, (actual, required)) in actual.iter().zip(required).enumerate() {
         let missing = *required & !*actual;
         if missing != 0 {
@@ -368,14 +378,18 @@ mod tests {
     #[test]
     fn td_report_base_reads_every_td_body_and_refuses_a_partitioned_td_vm() {
         for (body_type, len) in [(2u16, 584usize), (3, 648)] {
-            let parsed = dcap_qvl::quote::Quote::parse(&quote_v5(body_type, &vec![0u8; len])).unwrap();
+            let parsed =
+                dcap_qvl::quote::Quote::parse(&quote_v5(body_type, &vec![0u8; len])).unwrap();
             td_report_base(&parsed.report).expect("TD 1.0 and TD 1.5 bodies are read");
         }
 
         // TD 1.5ex (885 bytes) is the 648-byte TD 1.5 report followed by the 1-byte VM index.
         let mut body = [0u8; 885];
         let parsed = dcap_qvl::quote::Quote::parse(&quote_v5(4, &body)).unwrap();
-        assert_eq!(td_report_base(&parsed.report).unwrap().report_data, [0u8; 64]);
+        assert_eq!(
+            td_report_base(&parsed.report).unwrap().report_data,
+            [0u8; 64]
+        );
 
         for vmid in [1u8, 2, 3] {
             body[648] = vmid;
@@ -431,7 +445,10 @@ mod tests {
 
     #[test]
     fn recorded_tdx_obeys_configurable_masks_and_never_allows_debug() {
-        let quote = dcap_qvl::quote::Quote::parse(include_bytes!("../tests/fixtures/prem/legacy/tdx-quote.bin")).unwrap();
+        let quote = dcap_qvl::quote::Quote::parse(include_bytes!(
+            "../tests/fixtures/prem/legacy/tdx-quote.bin"
+        ))
+        .unwrap();
         let td = match &quote.report {
             dcap_qvl::quote::Report::TD10(td) => td,
             dcap_qvl::quote::Report::TD15(td) => &td.base,
@@ -439,26 +456,70 @@ mod tests {
         };
         let mut policy = TdxPolicy::default();
         let mut legacy = serde_json::to_value(&policy).unwrap();
-        legacy.as_object_mut().unwrap().remove("tdattributes_required");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("tdattributes_required");
         policy = serde_json::from_value(legacy).unwrap();
-        let error = check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &[0; 8], &[0; 8], &policy).unwrap_err();
-        assert!(error.to_string().contains("TDATTRIBUTES required bit 28 (SEPT_VE_DISABLE) missing"));
-        assert!(check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &td.td_attributes, &td.xfam, &policy).is_ok());
-        assert!(check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &td.td_attributes, &[0; 8], &policy).is_ok());
+        let error =
+            check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &[0; 8], &[0; 8], &policy).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("TDATTRIBUTES required bit 28 (SEPT_VE_DISABLE) missing"));
+        assert!(check_tdx_policy(
+            &td.tee_tcb_svn,
+            &td.mr_seam,
+            &td.td_attributes,
+            &td.xfam,
+            &policy
+        )
+        .is_ok());
+        assert!(check_tdx_policy(
+            &td.tee_tcb_svn,
+            &td.mr_seam,
+            &td.td_attributes,
+            &[0; 8],
+            &policy
+        )
+        .is_ok());
         let mut stricter = policy.clone();
         stricter.tdattributes_required[7] |= 0x80;
-        let error = check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &td.td_attributes, &td.xfam, &stricter).unwrap_err();
-        assert!(error.to_string().contains("TDATTRIBUTES required bit 63 missing"));
+        let error = check_tdx_policy(
+            &td.tee_tcb_svn,
+            &td.mr_seam,
+            &td.td_attributes,
+            &td.xfam,
+            &stricter,
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("TDATTRIBUTES required bit 63 missing"));
         let mut xfam = td.xfam;
         xfam[7] |= 0x80;
-        let error = check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &td.td_attributes, &xfam, &policy).unwrap_err();
+        let error = check_tdx_policy(
+            &td.tee_tcb_svn,
+            &td.mr_seam,
+            &td.td_attributes,
+            &xfam,
+            &policy,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("XFAM disallowed bit 63"));
         policy.xfam_allowed[7] |= 0x80;
-        assert!(check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &td.td_attributes, &xfam, &policy).is_ok());
+        assert!(check_tdx_policy(
+            &td.tee_tcb_svn,
+            &td.mr_seam,
+            &td.td_attributes,
+            &xfam,
+            &policy
+        )
+        .is_ok());
         let mut attributes = td.td_attributes;
         attributes[0] |= 1;
         policy.tdattributes_allowed[0] |= 1;
-        let error = check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &attributes, &xfam, &policy).unwrap_err();
+        let error = check_tdx_policy(&td.tee_tcb_svn, &td.mr_seam, &attributes, &xfam, &policy)
+            .unwrap_err();
         assert!(error.to_string().contains("DEBUG bit 0"));
     }
 
@@ -478,5 +539,16 @@ mod tests {
             &policy,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn decode_quote_rejects_truncated_and_non_quote_inputs() {
+        assert!(decode_quote("").is_err());
+        assert!(decode_quote("%%%").is_err());
+        assert!(decode_quote("00").is_err());
+        assert!(decode_quote(&"ab".repeat(20)).is_err());
+        let recorded = include_bytes!("../tests/fixtures/prem/legacy/tdx-quote.bin");
+        assert!(decode_quote(&hex::encode(recorded)).is_ok());
+        assert!(decode_quote(&hex::encode(&recorded[..16])).is_err());
     }
 }

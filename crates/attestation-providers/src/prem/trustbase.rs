@@ -46,10 +46,12 @@ pub struct TrustbasePolicyPin {
 
 impl TrustbasePins {
     pub fn load() -> Result<Self, VerifyError> {
-        serde_json::from_str(include_str!("../../../attestation-verifier/policies/prem/trustbase-policy-pins.json"))
-            .map_err(|error| VerifyError::Policy {
-                reason: format!("Invalid Prem Trustbase policy pins: {error}"),
-            })
+        serde_json::from_str(include_str!(
+            "../../../attestation-verifier/policies/prem/trustbase-policy-pins.json"
+        ))
+        .map_err(|error| VerifyError::Policy {
+            reason: format!("Invalid Prem Trustbase policy pins: {error}"),
+        })
     }
 
     pub fn identity_for_tag(&self, tag: &str) -> String {
@@ -157,9 +159,16 @@ pub fn statement_subjects(bundle_json: &[u8]) -> Result<Vec<StatementSubject>, V
         .collect()
 }
 
-pub async fn fetch_trustbase<F>(pins: &TrustbasePins, fetch: F) -> Result<TrustbaseSnapshot, VerifyError>
+pub async fn fetch_trustbase<F>(
+    pins: &TrustbasePins,
+    fetch: F,
+) -> Result<TrustbaseSnapshot, VerifyError>
 where
-    F: Fn(&'static str, String, u64) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, VerifyError>>,
+    F: Fn(
+        &'static str,
+        String,
+        u64,
+    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, VerifyError>>,
 {
     if pins.trustbase_url.trim_end_matches('/') != TRUSTBASE_BASE_URL {
         return Err(VerifyError::Policy {
@@ -171,7 +180,12 @@ where
     }
     let mut snapshot = TrustbaseSnapshot::default();
     let provenance_url = trustbase_url_for("provenance.sigstore.json");
-    let provenance = fetch("prem-trustbase-provenance", provenance_url.clone(), TRUSTBASE_FILE_LIMIT).await?;
+    let provenance = fetch(
+        "prem-trustbase-provenance",
+        provenance_url.clone(),
+        TRUSTBASE_FILE_LIMIT,
+    )
+    .await?;
     snapshot.files.push(TrustbaseFile {
         path: "provenance.sigstore.json".into(),
         url: provenance_url,
@@ -203,7 +217,9 @@ where
         // that is another Trustbase file it is fetched from the same host as the anchor.
         if anchor.contains("..") || anchor.contains("://") || anchor.contains('\\') {
             return Err(VerifyError::Decode {
-                reason: format!("Trustbase statement anchor {anchor:?} is not a safe Trustbase path"),
+                reason: format!(
+                    "Trustbase statement anchor {anchor:?} is not a safe Trustbase path"
+                ),
             });
         }
         let url = trustbase_url_for(anchor);
@@ -266,7 +282,10 @@ pub async fn verify_trustbase_provenance(
 ) -> Result<TrustbaseProvenance, VerifyError> {
     if pins.oidc_issuer != crate::c8s::OIDC_ISSUER {
         return Err(VerifyError::Policy {
-            reason: format!("Trustbase pins OIDC issuer {:?} does not match GitHub Actions OIDC", pins.oidc_issuer),
+            reason: format!(
+                "Trustbase pins OIDC issuer {:?} does not match GitHub Actions OIDC",
+                pins.oidc_issuer
+            ),
         });
     }
     let bundle = snapshot
@@ -283,9 +302,12 @@ pub async fn verify_trustbase_provenance(
         .ok_or_else(|| VerifyError::Decode {
             reason: "Trustbase provenance statement lists no subjects".into(),
         })?;
-    let anchor = snapshot.get(anchor_name).cloned().ok_or_else(|| VerifyError::Decode {
-        reason: format!("Trustbase bundle anchor {anchor_name:?} was not fetched"),
-    })?;
+    let anchor = snapshot
+        .get(anchor_name)
+        .cloned()
+        .ok_or_else(|| VerifyError::Decode {
+            reason: format!("Trustbase bundle anchor {anchor_name:?} was not fetched"),
+        })?;
 
     // Any v1.<x>.<y> release tag, matching reticle's semver ^1.0.
     let identities = signing_certificate_uri_identities(&bundle)?;
@@ -321,13 +343,19 @@ pub async fn verify_trustbase_provenance(
     for subject in &subjects {
         if subject.sha256.len() != 64 || !subject.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(VerifyError::Policy {
-                reason: format!("Trustbase subject {:?} has malformed sha256 digest", subject.name),
+                reason: format!(
+                    "Trustbase subject {:?} has malformed sha256 digest",
+                    subject.name
+                ),
             });
         }
         if let Some(prev) = subject_map.insert(subject.name.clone(), subject.sha256.clone()) {
             if prev != subject.sha256 {
                 return Err(VerifyError::Policy {
-                    reason: format!("Trustbase statement has conflicting digests for {:?}", subject.name),
+                    reason: format!(
+                        "Trustbase statement has conflicting digests for {:?}",
+                        subject.name
+                    ),
                 });
             }
         }
@@ -454,7 +482,9 @@ fn signing_certificate_uri_identities(bundle_json: &[u8]) -> Result<Vec<String>,
     })?;
     let raw = bundle
         .pointer("/verificationMaterial/certificate/rawBytes")
-        .or_else(|| bundle.pointer("/verificationMaterial/x509CertificateChain/certificates/0/rawBytes"))
+        .or_else(|| {
+            bundle.pointer("/verificationMaterial/x509CertificateChain/certificates/0/rawBytes")
+        })
         .and_then(Value::as_str)
         .ok_or_else(|| VerifyError::Decode {
             reason: "Trustbase provenance bundle carries no signing certificate".into(),
@@ -464,9 +494,11 @@ fn signing_certificate_uri_identities(bundle_json: &[u8]) -> Result<Vec<String>,
         .map_err(|e| VerifyError::Decode {
             reason: format!("Trustbase signing certificate is not base64: {e}"),
         })?;
-    let (_, certificate) = x509_parser::certificate::X509Certificate::from_der(&der)
-        .map_err(|e| VerifyError::Decode {
-            reason: format!("Trustbase signing certificate does not parse: {e}"),
+    let (_, certificate) =
+        x509_parser::certificate::X509Certificate::from_der(&der).map_err(|e| {
+            VerifyError::Decode {
+                reason: format!("Trustbase signing certificate does not parse: {e}"),
+            }
         })?;
     Ok(certificate
         .subject_alternative_name()
@@ -507,7 +539,11 @@ pub fn hex_string(value: &Value, length: usize) -> Option<String> {
 }
 
 fn schema_version_is_one(measurements: &Value) -> Result<(), String> {
-    if measurements.pointer("/schema_version").and_then(Value::as_u64) == Some(1) {
+    if measurements
+        .pointer("/schema_version")
+        .and_then(Value::as_u64)
+        == Some(1)
+    {
         Ok(())
     } else {
         Err("measurements.schema_version is not 1".into())
@@ -611,7 +647,12 @@ pub fn workload_definition(
         .and_then(|mounts| serde_json::from_str::<Vec<Value>>(mounts).ok())
         .unwrap_or_default()
         .iter()
-        .map(|mount| mount["modelid"].as_str().unwrap_or("an unnamed model").to_owned())
+        .map(|mount| {
+            mount["modelid"]
+                .as_str()
+                .unwrap_or("an unnamed model")
+                .to_owned()
+        })
         .collect();
     Ok(WorkloadDefinition {
         models,
@@ -651,7 +692,10 @@ pub(crate) fn policy_gpus(policy: &str) -> Result<u64, String> {
         .filter(|gpu| !gpu.is_empty())
         .collect();
     if vfio != cdi.len() {
-        return Err(format!("agent policy passes {vfio} GPU(s) but annotates {}", cdi.len()));
+        return Err(format!(
+            "agent policy passes {vfio} GPU(s) but annotates {}",
+            cdi.len()
+        ));
     }
     Ok(vfio as u64)
 }
@@ -660,7 +704,11 @@ pub(crate) fn policy_gpus(policy: &str) -> Result<u64, String> {
 /// organisation, the trailing precision and the dot in the leading family version, nothing else.
 pub fn same_model(requested: &str, weights: &str) -> bool {
     let requested = requested.to_ascii_lowercase();
-    let weights = weights.split('@').next().unwrap_or_default().to_ascii_lowercase();
+    let weights = weights
+        .split('@')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let (organisation, weights) = weights.rsplit_once('/').unwrap_or(("", &weights));
     let requested = match requested.rsplit_once('/') {
         Some((asked, name)) if asked == organisation => name,
@@ -675,12 +723,14 @@ pub fn same_model(requested: &str, weights: &str) -> bool {
                 .iter()
                 .zip(weights)
                 .enumerate()
-                .all(|(i, (asked, named))| asked == named || (i == 0 && *asked == named.replace('.', "")))
+                .all(|(i, (asked, named))| {
+                    asked == named || (i == 0 && *asked == named.replace('.', ""))
+                })
     };
     equal(&weights)
-        || weights
-            .split_last()
-            .is_some_and(|(last, rest)| matches!(*last, "fp8" | "fp4" | "nvfp4" | "int8" | "int4") && equal(rest))
+        || weights.split_last().is_some_and(|(last, rest)| {
+            matches!(*last, "fp8" | "fp4" | "nvfp4" | "int8" | "int4") && equal(rest)
+        })
 }
 
 fn compared(field: &str, observed: &str, expected: &str) -> PremMeasurement {
@@ -766,7 +816,11 @@ pub fn tdx_allow(
         }
     }
     for (name, actual, mask) in [
-        ("TDATTRIBUTES", &claims.td_attributes, &invariants.tdattributes_allowed),
+        (
+            "TDATTRIBUTES",
+            &claims.td_attributes,
+            &invariants.tdattributes_allowed,
+        ),
         ("XFAM", &claims.xfam, &invariants.xfam_allowed),
     ] {
         if actual
@@ -774,7 +828,9 @@ pub fn tdx_allow(
             .zip(mask.iter())
             .any(|(byte, allowed)| byte & !allowed != 0)
         {
-            return Err(format!("{name} {actual:?} is outside the allowed mask {mask:?}"));
+            return Err(format!(
+                "{name} {actual:?} is outside the allowed mask {mask:?}"
+            ));
         }
     }
 
@@ -789,7 +845,8 @@ pub fn tdx_allow(
     let mut last_error = String::new();
     for (processor, expected) in entries {
         let expected_mr_td = hex_string(&expected["mr_td"], 96);
-        let expected_rtmr = ["rtmr_0", "rtmr_1", "rtmr_2"].map(|key| hex_string(&expected[key], 96));
+        let expected_rtmr =
+            ["rtmr_0", "rtmr_1", "rtmr_2"].map(|key| hex_string(&expected[key], 96));
         let (Some(expected_mr_td), [Some(rtmr_0), Some(rtmr_1), Some(rtmr_2)]) =
             (expected_mr_td, expected_rtmr)
         else {
@@ -861,7 +918,11 @@ pub fn sev_allow(
     }
     let expected_host_data = hex_string(&workload["initdata"]["host_data"], 64)
         .ok_or_else(|| "workload initdata.host_data is not a 64-char hex value".to_string())?;
-    let host_data = compared("host_data", &hex::encode(claims.host_data), &expected_host_data);
+    let host_data = compared(
+        "host_data",
+        &hex::encode(claims.host_data),
+        &expected_host_data,
+    );
     first_mismatch(std::slice::from_ref(&host_data))?;
 
     let entries = reference
@@ -1033,7 +1094,14 @@ mod tests {
             assert!(is_v1_release_tag(tag), "{tag}");
         }
         for tag in [
-            "v2.0.0", "v0.9.0", "v1.1", "v1.1.11-rc1", "v1.x.1", "main", "1.1.11", "v01.1.1",
+            "v2.0.0",
+            "v0.9.0",
+            "v1.1",
+            "v1.1.11-rc1",
+            "v1.x.1",
+            "main",
+            "1.1.11",
+            "v01.1.1",
             "v1.01.1",
         ] {
             assert!(!is_v1_release_tag(tag), "{tag}");

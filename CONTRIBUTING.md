@@ -6,8 +6,8 @@
 cargo test --workspace
 ```
 
-There is no CI on push. Run the tests locally before you open a pull request and paste the
-`test result:` lines into it.
+Run formatting (`cargo fmt --all -- --check`), Clippy, the full test suite and a release
+build locally before you open a pull request.
 
 Rules for tests:
 

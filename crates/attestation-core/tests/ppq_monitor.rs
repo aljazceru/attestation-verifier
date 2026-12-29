@@ -112,7 +112,10 @@ fn domain_matching_is_case_sensitive_only_on_the_monitor() {
     let sans = vec!["*.EXAMPLE.com".to_string()];
     assert!(dns_name_matches("*.EXAMPLE.com", "a.example.com"));
     assert!(!domain_matches_sans(&sans, "a.example.com"));
-    assert!(dns_name_matches("InFeReNcE.tinfoil.sh", "inference.tinfoil.sh"));
+    assert!(dns_name_matches(
+        "InFeReNcE.tinfoil.sh",
+        "inference.tinfoil.sh"
+    ));
     assert!(!domain_matches_sans(
         &["InFeReNcE.tinfoil.sh".to_string()],
         "inference.tinfoil.sh"
@@ -141,7 +144,7 @@ fn monitor_requires_fields_and_snp_format_the_sdk_treats_as_optional() {
 
     use std::io::Write;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(&vec![0u8; 64]).unwrap();
+    encoder.write_all(&[0u8; 64]).unwrap();
     let tdx_body = base64::engine::general_purpose::STANDARD.encode(encoder.finish().unwrap());
     let mut tdx_wire = serde_json::from_str::<Value>(FIXTURE_BUNDLE).unwrap();
     tdx_wire["enclaveAttestationReport"]["format"] =
@@ -165,7 +168,9 @@ fn attestation_body_size_caps_differ() {
 
     assert!(tinfoil::decode_attestation_body(&body, tinfoil::SDK_LIMITS).is_err());
     assert_eq!(
-        tinfoil::decode_attestation_body(&body, tinfoil::MONITOR_LIMITS).unwrap().len(),
+        tinfoil::decode_attestation_body(&body, tinfoil::MONITOR_LIMITS)
+            .unwrap()
+            .len(),
         2 * 1024 * 1024
     );
 }
@@ -178,7 +183,10 @@ fn real_fixture_is_clean_under_both_rule_sets() {
     assert!(appraise_ppq_facts(&facts).is_empty());
     assert!(facts.domain_matches);
     assert_eq!(facts.hpke_public_key.len(), 32);
-    assert_eq!(facts.attestation_hash, facts.attestation_doc_hash.as_bytes());
+    assert_eq!(
+        facts.attestation_hash,
+        facts.attestation_doc_hash.as_bytes()
+    );
     assert!(!facts.vcek.is_empty());
     assert!(facts.vcek_present && facts.digest.is_some() && facts.sigstore_bundle_present);
 }

@@ -1,14 +1,14 @@
 //! Chutes TEE/E2EE evidence checks: `report_data` bindings, relayed evidence shapes, quote text.
 //! TDX quote signature and GPU attestation verification stay with the caller.
 
+use crate::tdx::MIN_QUOTE_BYTES;
+use crate::tinfoil;
 use base64::Engine;
 use dcap_qvl::quote::{Quote, Report};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
-use crate::tinfoil;
-use crate::tdx::MIN_QUOTE_BYTES;
 
 /// Relayed evidence items past this many are not appraised.
 pub const CHUTES_EVIDENCE_MAX_ITEMS: usize = 32;
@@ -100,9 +100,7 @@ pub fn provider_nonce(request_nonce: &str) -> String {
         return request_nonce.to_ascii_lowercase();
     }
 
-    sha256_hex(
-        format!("confidential-inference.chutes.nonce.v1:{request_nonce}").as_bytes(),
-    )
+    sha256_hex(format!("confidential-inference.chutes.nonce.v1:{request_nonce}").as_bytes())
 }
 
 pub fn verify_e2ee_report_data_binding(
@@ -248,9 +246,7 @@ pub fn is_evidence_relay(value: &Value) -> bool {
         .and_then(|items| items.first())
         .is_some_and(|item| {
             item.get("quote").is_some_and(Value::is_string)
-                && item
-                    .get("instance_id")
-                    .is_some_and(Value::is_string)
+                && item.get("instance_id").is_some_and(Value::is_string)
         })
 }
 
@@ -321,25 +317,20 @@ pub fn own_nonce_items(value: &Value) -> Vec<ChutesOwnNonceItem> {
 }
 
 pub fn relayed_nonce(value: &Value) -> Option<String> {
-    ["request_nonce", "nonce"].iter().find_map(|key| {
-        value
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    })
-    .or_else(|| {
-        value
-            .get("all_attestations")
-            .and_then(Value::as_array)
-            .and_then(|items| items.first())
-            .and_then(|item| {
-                ["request_nonce", "nonce"].iter().find_map(|key| {
-                    item.get(key)
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
+    ["request_nonce", "nonce"]
+        .iter()
+        .find_map(|key| value.get(key).and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| {
+            value
+                .get("all_attestations")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(|item| {
+                    ["request_nonce", "nonce"]
+                        .iter()
+                        .find_map(|key| item.get(key).and_then(Value::as_str).map(str::to_owned))
                 })
-            })
-    })
+        })
 }
 
 pub fn bounded_items<T>(items: &[T]) -> &[T] {
@@ -352,9 +343,7 @@ pub fn choose_relay_item<'a>(
 ) -> Option<&'a ChutesRelayItem> {
     items
         .iter()
-        .find(|item| {
-            pubkeys.is_some_and(|keys| keys.contains_key(&item.instance_id))
-        })
+        .find(|item| pubkeys.is_some_and(|keys| keys.contains_key(&item.instance_id)))
         .or_else(|| items.first())
 }
 
@@ -368,15 +357,10 @@ pub fn redpill_chutes_candidate_score(
 }
 
 /// Candidates are `(binds_key, binds_nonce, has_gpu, gpu_verified)`; the first highest score wins.
-pub fn redpill_chutes_best_index(
-    candidates: &[(bool, bool, bool, bool)],
-) -> Option<usize> {
+pub fn redpill_chutes_best_index(candidates: &[(bool, bool, bool, bool)]) -> Option<usize> {
     let mut best: Option<(usize, u8)> = None;
-    for (index, &(binds_key, binds_nonce, has_gpu, gpu_verified)) in
-        candidates.iter().enumerate()
-    {
-        let score =
-            redpill_chutes_candidate_score(binds_nonce, binds_key, gpu_verified, has_gpu);
+    for (index, &(binds_key, binds_nonce, has_gpu, gpu_verified)) in candidates.iter().enumerate() {
+        let score = redpill_chutes_candidate_score(binds_nonce, binds_key, gpu_verified, has_gpu);
         let best_score = best.map(|(_, score)| score).unwrap_or(0);
         if best.is_none() || score > best_score {
             best = Some((index, score));
@@ -614,7 +598,10 @@ mod tests {
         let nonce = "11".repeat(32);
         let key = "base64-ml-kem-public-key";
         let cert = "22".repeat(32);
-        let report_data = format!("{}{cert}", expected_report_data_prefix(&nonce, key).unwrap());
+        let report_data = format!(
+            "{}{cert}",
+            expected_report_data_prefix(&nonce, key).unwrap()
+        );
         assert_eq!(
             verify_live_report_data_binding(&report_data, &nonce, key, &cert),
             ChutesLiveReportDataBinding::Verified
@@ -654,7 +641,12 @@ mod tests {
             &nonce,
             key
         ));
-        assert!(!binding_is_fresh(&report_data, &"44".repeat(32), &nonce, key));
+        assert!(!binding_is_fresh(
+            &report_data,
+            &"44".repeat(32),
+            &nonce,
+            key
+        ));
     }
 
     #[test]
@@ -741,8 +733,14 @@ mod tests {
 
     #[test]
     fn decode_quote_hex_and_base64() {
-        assert_eq!(decode_quote("0x0102", TOLERANT_QUOTE_TEXT).unwrap(), vec![1, 2]);
-        assert_eq!(decode_quote("aGk=", TOLERANT_QUOTE_TEXT).unwrap(), b"hi".to_vec());
+        assert_eq!(
+            decode_quote("0x0102", TOLERANT_QUOTE_TEXT).unwrap(),
+            vec![1, 2]
+        );
+        assert_eq!(
+            decode_quote("aGk=", TOLERANT_QUOTE_TEXT).unwrap(),
+            b"hi".to_vec()
+        );
         assert!(decode_quote("not hex or b64!!!", TOLERANT_QUOTE_TEXT).is_none());
     }
 }

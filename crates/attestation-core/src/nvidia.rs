@@ -87,12 +87,11 @@ impl NrasJwks {
         let overall = self.authenticate_overall(overall_token)?;
         let mut gpus = Vec::with_capacity(gpu_tokens.len());
         for (module, token) in gpu_tokens {
-            let (key_id, claims) = verify_jwt_signature(token, &self.jwks).map_err(|error| {
-                NvidiaError::GpuToken {
+            let (key_id, claims) =
+                verify_jwt_signature(token, &self.jwks).map_err(|error| NvidiaError::GpuToken {
                     module: module.clone(),
                     reason: error.to_string(),
-                }
-            })?;
+                })?;
             gpus.push(NrasGpuFacts {
                 module: module.clone(),
                 key_id,
@@ -144,9 +143,9 @@ pub struct NrasEvidence {
 pub fn parse_detached_eat(raw: &str) -> Result<NrasEvidence> {
     let value: Value = serde_json::from_str(raw)
         .map_err(|e| malformed(format!("NVIDIA detached EAT is not JSON: {e}")))?;
-    let elements = value.as_array().ok_or_else(|| {
-        malformed("NVIDIA detached EAT is not a JSON array".to_string())
-    })?;
+    let elements = value
+        .as_array()
+        .ok_or_else(|| malformed("NVIDIA detached EAT is not a JSON array".to_string()))?;
     if elements.len() != 2 {
         return Err(malformed(format!(
             "NVIDIA detached EAT must have exactly 2 elements, got {}",
@@ -159,9 +158,7 @@ pub fn parse_detached_eat(raw: &str) -> Result<NrasEvidence> {
         .filter(|pair| pair[0].as_str() == Some("JWT"))
         .and_then(|pair| pair[1].as_str())
         .ok_or_else(|| {
-            malformed(
-                "NVIDIA detached EAT overall element is not [\"JWT\", <token>]".to_string(),
-            )
+            malformed("NVIDIA detached EAT overall element is not [\"JWT\", <token>]".to_string())
         })?
         .to_string();
     let gpu_tokens = elements[1]
@@ -174,9 +171,7 @@ pub fn parse_detached_eat(raw: &str) -> Result<NrasEvidence> {
             token
                 .as_str()
                 .map(|token| (name.clone(), token.to_string()))
-                .ok_or_else(|| {
-                    malformed(format!("detached claim {name} is not a JWT string"))
-                })
+                .ok_or_else(|| malformed(format!("detached claim {name} is not a JWT string")))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     Ok(NrasEvidence {
@@ -305,9 +300,7 @@ fn p384_public_key_from_jwk(jwk: &Value) -> Result<Vec<u8>> {
     let x = base64url_decode(string_claim(jwk, "x")?, "JWK x coordinate")?;
     let y = base64url_decode(string_claim(jwk, "y")?, "JWK y coordinate")?;
     if x.len() != 48 || y.len() != 48 {
-        return Err(malformed(
-            "NRAS P-384 JWK coordinates must be 48 bytes",
-        ));
+        return Err(malformed("NRAS P-384 JWK coordinates must be 48 bytes"));
     }
     let mut public_key = Vec::with_capacity(97);
     public_key.push(0x04);
@@ -396,18 +389,12 @@ pub fn build_nras_attest_request(
     }))
 }
 
-fn check_payload_nonce(
-    payload: &Value,
-    nonce: &str,
-    shape: NrasPayloadShape,
-) -> Result<()> {
+fn check_payload_nonce(payload: &Value, nonce: &str, shape: NrasPayloadShape) -> Result<()> {
     let Some(payload_nonce) = payload.get("nonce") else {
         return Ok(());
     };
     let usable = match shape {
-        NrasPayloadShape::WholePayload => {
-            |value: &str| !value.trim().is_empty()
-        }
+        NrasPayloadShape::WholePayload => |value: &str| !value.trim().is_empty(),
         NrasPayloadShape::EvidenceFieldsOnly => |value: &str| !value.is_empty(),
     };
     let actual = payload_nonce
@@ -415,9 +402,7 @@ fn check_payload_nonce(
         .filter(|value| usable(value))
         .ok_or_else(|| {
             malformed(match shape {
-                NrasPayloadShape::WholePayload => {
-                    "NVIDIA provider nonce is empty or malformed"
-                }
+                NrasPayloadShape::WholePayload => "NVIDIA provider nonce is empty or malformed",
                 NrasPayloadShape::EvidenceFieldsOnly => {
                     "provider GPU nonce is missing or malformed"
                 }
@@ -441,15 +426,11 @@ fn nras_evidence_list(payload: &Value, shape: NrasPayloadShape) -> Result<Value>
             .cloned()
             .ok_or_else(|| {
                 malformed(match shape {
-                    NrasPayloadShape::WholePayload => {
-                        "NVIDIA GPU evidence_list is not an array"
-                    }
+                    NrasPayloadShape::WholePayload => "NVIDIA GPU evidence_list is not an array",
                     NrasPayloadShape::EvidenceFieldsOnly => "GPU evidence_list is not an array",
                 })
             })?,
-        (NrasPayloadShape::WholePayload, Value::Object(_))
-            if payload.get("evidence").is_some() =>
-        {
+        (NrasPayloadShape::WholePayload, Value::Object(_)) if payload.get("evidence").is_some() => {
             vec![payload.clone()]
         }
         (NrasPayloadShape::EvidenceFieldsOnly, Value::Object(_))
@@ -465,9 +446,7 @@ fn nras_evidence_list(payload: &Value, shape: NrasPayloadShape) -> Result<Value>
         (NrasPayloadShape::WholePayload, Value::String(raw)) => {
             vec![serde_json::json!({ "evidence": raw })]
         }
-        (NrasPayloadShape::EvidenceFieldsOnly, Value::String(raw))
-            if !raw.trim().is_empty() =>
-        {
+        (NrasPayloadShape::EvidenceFieldsOnly, Value::String(raw)) if !raw.trim().is_empty() => {
             vec![serde_json::json!({ "evidence": raw })]
         }
         _ => return Err(malformed(no_evidence_message(shape))),
@@ -485,9 +464,7 @@ fn nras_evidence_list(payload: &Value, shape: NrasPayloadShape) -> Result<Value>
             NrasPayloadShape::WholePayload => {
                 "NVIDIA provider payload contains empty or malformed GPU evidence"
             }
-            NrasPayloadShape::EvidenceFieldsOnly => {
-                "provider payload contains no GPU evidence"
-            }
+            NrasPayloadShape::EvidenceFieldsOnly => "provider payload contains no GPU evidence",
         }));
     }
     Ok(Value::Array(entries))
@@ -495,12 +472,8 @@ fn nras_evidence_list(payload: &Value, shape: NrasPayloadShape) -> Result<Value>
 
 fn no_evidence_message(shape: NrasPayloadShape) -> &'static str {
     match shape {
-        NrasPayloadShape::WholePayload => {
-            "NVIDIA provider payload contains no GPU evidence"
-        }
-        NrasPayloadShape::EvidenceFieldsOnly => {
-            "provider payload contains no GPU evidence"
-        }
+        NrasPayloadShape::WholePayload => "NVIDIA provider payload contains no GPU evidence",
+        NrasPayloadShape::EvidenceFieldsOnly => "provider payload contains no GPU evidence",
     }
 }
 
@@ -617,57 +590,156 @@ pub struct NrasAppraisalPolicy<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finding {
     MissingEatNonce,
-    EatNonceMismatch { expected: String, actual: String },
+    EatNonceMismatch {
+        expected: String,
+        actual: String,
+    },
     MissingIssuer,
-    UnexpectedIssuer { expected: String, actual: String },
+    UnexpectedIssuer {
+        expected: String,
+        actual: String,
+    },
     MissingClaimsVersion,
-    UnexpectedClaimsVersion { expected: String, actual: String },
-    OverallResultNotTrue { found: Option<bool> },
+    UnexpectedClaimsVersion {
+        expected: String,
+        actual: String,
+    },
+    OverallResultNotTrue {
+        found: Option<bool>,
+    },
     MissingExp,
-    MalformedTimeClaim { claim: &'static str },
-    Expired { exp: i64 },
-    NotYetValid { claim: &'static str, value: i64 },
+    MalformedTimeClaim {
+        claim: &'static str,
+    },
+    Expired {
+        exp: i64,
+    },
+    NotYetValid {
+        claim: &'static str,
+        value: i64,
+    },
     InconsistentValidityInterval,
     MissingNbf,
     MissingIat,
     MissingSubmods,
-    SubmodSetMismatch { declared: Vec<String>, detached: Vec<String> },
-    SubmodDigestMalformed { module: String },
-    SubmodDigestTagNotDigest { module: String },
-    SubmodDigestMismatch { module: String },
+    SubmodSetMismatch {
+        declared: Vec<String>,
+        detached: Vec<String>,
+    },
+    SubmodDigestMalformed {
+        module: String,
+    },
+    SubmodDigestTagNotDigest {
+        module: String,
+    },
+    SubmodDigestMismatch {
+        module: String,
+    },
     EmptyGpuSet,
-    GpuMissingEatNonce { module: String },
-    GpuEatNonceMismatch { module: String, expected: String, actual: String },
-    GpuMissingIssuer { module: String },
-    GpuUnexpectedIssuer { module: String, expected: String, actual: String },
-    GpuMissingExp { module: String },
-    GpuMalformedTimeClaim { module: String, claim: &'static str },
-    GpuExpired { module: String, exp: i64 },
-    GpuNotYetValid { module: String, claim: &'static str, value: i64 },
-    GpuInconsistentValidityInterval { module: String },
-    GpuMissingNbf { module: String },
-    GpuMissingIat { module: String },
-    GpuMeasresNotSuccess { module: String },
-    GpuRequiredClaimNotTrue { module: String, claim: &'static str },
-    GpuRequiredClaimMissing { module: String, claim: &'static str },
-    GpuCertChainMissing { module: String, chain: &'static str },
-    GpuCertChainRevoked { module: String, chain: &'static str },
-    GpuCertChainStatusInvalid { module: String, chain: &'static str, status: Option<String> },
+    GpuMissingEatNonce {
+        module: String,
+    },
+    GpuEatNonceMismatch {
+        module: String,
+        expected: String,
+        actual: String,
+    },
+    GpuMissingIssuer {
+        module: String,
+    },
+    GpuUnexpectedIssuer {
+        module: String,
+        expected: String,
+        actual: String,
+    },
+    GpuMissingExp {
+        module: String,
+    },
+    GpuMalformedTimeClaim {
+        module: String,
+        claim: &'static str,
+    },
+    GpuExpired {
+        module: String,
+        exp: i64,
+    },
+    GpuNotYetValid {
+        module: String,
+        claim: &'static str,
+        value: i64,
+    },
+    GpuInconsistentValidityInterval {
+        module: String,
+    },
+    GpuMissingNbf {
+        module: String,
+    },
+    GpuMissingIat {
+        module: String,
+    },
+    GpuMeasresNotSuccess {
+        module: String,
+    },
+    GpuRequiredClaimNotTrue {
+        module: String,
+        claim: &'static str,
+    },
+    GpuRequiredClaimMissing {
+        module: String,
+        claim: &'static str,
+    },
+    GpuCertChainMissing {
+        module: String,
+        chain: &'static str,
+    },
+    GpuCertChainRevoked {
+        module: String,
+        chain: &'static str,
+    },
+    GpuCertChainStatusInvalid {
+        module: String,
+        chain: &'static str,
+        status: Option<String>,
+    },
     GpuCertChainOcspStatusInvalid {
         module: String,
         chain: &'static str,
         status: Option<String>,
     },
-    GpuCertChainOcspNonceMismatch { module: String, chain: &'static str },
-    GpuCertChainOcspResponseInvalid { module: String, chain: &'static str },
-    GpuSecureBootDisabled { module: String },
-    GpuMissingSecboot { module: String },
-    GpuDebugStatusNotDisabled { module: String, status: String },
-    GpuMissingDbgstat { module: String },
-    GpuAttestationWarning { module: String },
-    GpuMismatchedMeasurementRecords { module: String },
-    GpuMissingUeid { module: String },
-    GpuDuplicateUeid { module: String, ueid: String },
+    GpuCertChainOcspNonceMismatch {
+        module: String,
+        chain: &'static str,
+    },
+    GpuCertChainOcspResponseInvalid {
+        module: String,
+        chain: &'static str,
+    },
+    GpuSecureBootDisabled {
+        module: String,
+    },
+    GpuMissingSecboot {
+        module: String,
+    },
+    GpuDebugStatusNotDisabled {
+        module: String,
+        status: String,
+    },
+    GpuMissingDbgstat {
+        module: String,
+    },
+    GpuAttestationWarning {
+        module: String,
+    },
+    GpuMismatchedMeasurementRecords {
+        module: String,
+    },
+    GpuMissingUeid {
+        module: String,
+    },
+    GpuDuplicateUeid {
+        module: String,
+        ueid: String,
+    },
 }
 
 impl Finding {
@@ -712,7 +784,9 @@ impl Finding {
             Finding::GpuCertChainStatusInvalid { .. } => "gpu-cert-chain-status-invalid",
             Finding::GpuCertChainOcspStatusInvalid { .. } => "gpu-cert-chain-ocsp-status-invalid",
             Finding::GpuCertChainOcspNonceMismatch { .. } => "gpu-cert-chain-ocsp-nonce-mismatch",
-            Finding::GpuCertChainOcspResponseInvalid { .. } => "gpu-cert-chain-ocsp-response-invalid",
+            Finding::GpuCertChainOcspResponseInvalid { .. } => {
+                "gpu-cert-chain-ocsp-response-invalid"
+            }
             Finding::GpuSecureBootDisabled { .. } => "gpu-secure-boot-disabled",
             Finding::GpuMissingSecboot { .. } => "gpu-missing-secboot",
             Finding::GpuDebugStatusNotDisabled { .. } => "gpu-debug-status-not-disabled",
@@ -742,10 +816,9 @@ impl std::fmt::Display for Finding {
                 f,
                 "claims version {actual} is not the expected version {expected}"
             ),
-            Finding::OverallResultNotTrue { found } => write!(
-                f,
-                "x-nvidia-overall-att-result is {found:?}, not true"
-            ),
+            Finding::OverallResultNotTrue { found } => {
+                write!(f, "x-nvidia-overall-att-result is {found:?}, not true")
+            }
             Finding::MissingExp => write!(f, "token has no exp claim"),
             Finding::MalformedTimeClaim { claim } => {
                 write!(f, "{claim} claim is not an integer")
@@ -768,26 +841,32 @@ impl std::fmt::Display for Finding {
                 f,
                 "submodule {module} has a non-SHA-256 or malformed digest"
             ),
-            Finding::SubmodDigestTagNotDigest { module } => write!(
-                f,
-                "submodule {module} digest tuple is not tagged DIGEST"
-            ),
-            Finding::SubmodDigestMismatch { module } => write!(
-                f,
-                "submodule {module} digest does not match detached JWT"
-            ),
+            Finding::SubmodDigestTagNotDigest { module } => {
+                write!(f, "submodule {module} digest tuple is not tagged DIGEST")
+            }
+            Finding::SubmodDigestMismatch { module } => {
+                write!(f, "submodule {module} digest does not match detached JWT")
+            }
             Finding::EmptyGpuSet => write!(f, "detached EAT contains no GPU claims"),
             Finding::GpuMissingEatNonce { module } => {
                 write!(f, "{module}: eat_nonce does not bind the verifier nonce")
             }
-            Finding::GpuEatNonceMismatch { module, expected, actual } => write!(
+            Finding::GpuEatNonceMismatch {
+                module,
+                expected,
+                actual,
+            } => write!(
                 f,
                 "{module}: eat_nonce {actual} does not match expected nonce {expected}"
             ),
             Finding::GpuMissingIssuer { module } => {
                 write!(f, "{module}: no iss claim on detached GPU token")
             }
-            Finding::GpuUnexpectedIssuer { module, expected, actual } => write!(
+            Finding::GpuUnexpectedIssuer {
+                module,
+                expected,
+                actual,
+            } => write!(
                 f,
                 "{module}: issuer {actual} is not the expected issuer {expected}"
             ),
@@ -796,7 +875,11 @@ impl std::fmt::Display for Finding {
                 write!(f, "{module}: {claim} claim is not an integer")
             }
             Finding::GpuExpired { module, exp } => write!(f, "{module}: token expired at {exp}"),
-            Finding::GpuNotYetValid { module, claim, value } => {
+            Finding::GpuNotYetValid {
+                module,
+                claim,
+                value,
+            } => {
                 write!(f, "{module}: {claim} {value} is in the future")
             }
             Finding::GpuInconsistentValidityInterval { module } => {
@@ -820,41 +903,47 @@ impl std::fmt::Display for Finding {
                 f,
                 "{module}: {chain} records a certificate revocation reason"
             ),
-            Finding::GpuCertChainStatusInvalid { module, chain, status } => write!(
+            Finding::GpuCertChainStatusInvalid {
+                module,
+                chain,
+                status,
+            } => write!(
                 f,
                 "{module}: {chain} cert-status is {status:?}, not \"valid\""
             ),
-            Finding::GpuCertChainOcspStatusInvalid { module, chain, status } => write!(
+            Finding::GpuCertChainOcspStatusInvalid {
+                module,
+                chain,
+                status,
+            } => write!(
                 f,
                 "{module}: {chain} ocsp-status is {status:?}, not \"good\""
             ),
-            Finding::GpuCertChainOcspNonceMismatch { module, chain } => write!(
-                f,
-                "{module}: {chain} ocsp nonce does not match"
-            ),
-            Finding::GpuCertChainOcspResponseInvalid { module, chain } => write!(
-                f,
-                "{module}: {chain} ocsp response is not valid"
-            ),
+            Finding::GpuCertChainOcspNonceMismatch { module, chain } => {
+                write!(f, "{module}: {chain} ocsp nonce does not match")
+            }
+            Finding::GpuCertChainOcspResponseInvalid { module, chain } => {
+                write!(f, "{module}: {chain} ocsp response is not valid")
+            }
             Finding::GpuSecureBootDisabled { module } => {
                 write!(f, "{module}: secure boot is disabled (secboot=false)")
             }
             Finding::GpuMissingSecboot { module } => write!(f, "{module}: no secboot claim"),
-            Finding::GpuDebugStatusNotDisabled { module, status } => write!(
-                f,
-                "{module}: GPU debug status is {status:?}"
-            ),
+            Finding::GpuDebugStatusNotDisabled { module, status } => {
+                write!(f, "{module}: GPU debug status is {status:?}")
+            }
             Finding::GpuMissingDbgstat { module } => write!(f, "{module}: no dbgstat claim"),
-            Finding::GpuAttestationWarning { module } => write!(
-                f,
-                "{module}: token carries an x-nvidia-attestation-warning"
-            ),
-            Finding::GpuMismatchedMeasurementRecords { module } => write!(
-                f,
-                "{module}: token carries mismatched measurement records"
-            ),
+            Finding::GpuAttestationWarning { module } => {
+                write!(f, "{module}: token carries an x-nvidia-attestation-warning")
+            }
+            Finding::GpuMismatchedMeasurementRecords { module } => {
+                write!(f, "{module}: token carries mismatched measurement records")
+            }
             Finding::GpuMissingUeid { module } => {
-                write!(f, "{module}: has no device identity; distinct-device coverage unproven")
+                write!(
+                    f,
+                    "{module}: has no device identity; distinct-device coverage unproven"
+                )
             }
             Finding::GpuDuplicateUeid { module, ueid } => {
                 write!(f, "{module} duplicates another GPU UEID {ueid}")
@@ -886,12 +975,12 @@ pub fn appraise(facts: &NrasFacts, policy: &NrasAppraisalPolicy) -> Vec<Finding>
     for gpu in &facts.gpus {
         let ueid = gpu.claims.get("ueid").and_then(Value::as_str);
         match ueid.filter(|id| !id.is_empty()) {
-            Some(id) if !identities.insert(id.to_string()) => findings.push(
-                Finding::GpuDuplicateUeid {
+            Some(id) if !identities.insert(id.to_string()) => {
+                findings.push(Finding::GpuDuplicateUeid {
                     module: gpu.module.clone(),
                     ueid: id.to_string(),
-                },
-            ),
+                })
+            }
             _ => {}
         }
     }
@@ -1021,7 +1110,9 @@ fn appraise_time_claims(
     }
     match exp {
         ClaimTime::Absent => findings.push(time_finding(module, |m| match m {
-            Some(m) => Finding::GpuMissingExp { module: m.to_string() },
+            Some(m) => Finding::GpuMissingExp {
+                module: m.to_string(),
+            },
             None => Finding::MissingExp,
         })),
         ClaimTime::Malformed => findings.push(time_finding(module, |m| match m {
@@ -1046,8 +1137,12 @@ fn appraise_time_claims(
     for (name, time) in [("nbf", nbf), ("iat", iat)] {
         match time {
             ClaimTime::Absent => findings.push(time_finding(module, |m| match (m, name) {
-                (Some(m), "nbf") => Finding::GpuMissingNbf { module: m.to_string() },
-                (Some(m), _) => Finding::GpuMissingIat { module: m.to_string() },
+                (Some(m), "nbf") => Finding::GpuMissingNbf {
+                    module: m.to_string(),
+                },
+                (Some(m), _) => Finding::GpuMissingIat {
+                    module: m.to_string(),
+                },
                 (None, "nbf") => Finding::MissingNbf,
                 (None, _) => Finding::MissingIat,
             })),
@@ -1066,10 +1161,7 @@ fn appraise_time_claims(
                             claim: name,
                             value,
                         },
-                        None => Finding::NotYetValid {
-                            claim: name,
-                            value,
-                        },
+                        None => Finding::NotYetValid { claim: name, value },
                     }));
                 }
             }
@@ -1090,11 +1182,7 @@ fn time_finding(module: Option<&str>, make: impl FnOnce(Option<&str>) -> Finding
     make(module)
 }
 
-fn appraise_submods(
-    overall_claims: &Value,
-    gpus: &[NrasGpuFacts],
-    findings: &mut Vec<Finding>,
-) {
+fn appraise_submods(overall_claims: &Value, gpus: &[NrasGpuFacts], findings: &mut Vec<Finding>) {
     let submods = overall_claims.get("submods").and_then(Value::as_object);
     let Some(submods) = submods else {
         findings.push(Finding::MissingSubmods);

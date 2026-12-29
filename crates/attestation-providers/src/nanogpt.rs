@@ -23,12 +23,11 @@ const CHUTES_PUBLIC_LIST_MAX_ITEMS: usize = 5000;
 const CHUTES_E2E_INSTANCES_URL: &str = "https://api.chutes.ai/e2e/instances";
 const CHUTES_EVIDENCE_MAX_ITEMS: usize = 32;
 
-static REDPILL_ACI_VERIFICATION: OnceLock<
-    Mutex<Option<Result<crate::aci::EndpointVerification, String>>>,
-> = OnceLock::new();
+type RedpillAciCache = Mutex<Option<Result<crate::aci::EndpointVerification, String>>>;
+static REDPILL_ACI_VERIFICATION: OnceLock<RedpillAciCache> = OnceLock::new();
 
-static CHUTES_PUBLIC_LIST: OnceLock<Mutex<Option<Result<Vec<ChutesPublicChute>, String>>>> =
-    OnceLock::new();
+type ChutesPublicListCache = Mutex<Option<Result<Vec<ChutesPublicChute>, String>>>;
+static CHUTES_PUBLIC_LIST: OnceLock<ChutesPublicListCache> = OnceLock::new();
 
 #[derive(Debug, serde::Serialize)]
 pub struct NanogptTinfoilResult {
@@ -592,8 +591,7 @@ async fn verify_chutes_own_nonce_instances(
     let (gpu_appraisal, nvidia) = if chosen.gpu_evidence.is_empty() {
         (NanogptGpuAppraisal::NotAttempted, None)
     } else {
-        let expected_report_data =
-            chutes_expected_report_data(&nonce_hex, &e2e_pubkey);
+        let expected_report_data = chutes_expected_report_data(&nonce_hex, &e2e_pubkey);
         let payload = serde_json::json!({ "evidence_list": chosen.gpu_evidence }).to_string();
         match crate::nvidia::verify_nvidia(
             &payload,
@@ -1169,8 +1167,7 @@ async fn verify_chutes_evidence_relay(
         .map(|key| chosen.bound.binds(&tdx, expected_nonce, key));
     let (gpu_appraisal, nvidia) = match e2e_pubkey.as_deref() {
         Some(key) if !chosen.gpu_evidence.is_empty() => {
-            let expected_report_data =
-                chutes_expected_report_data(expected_nonce, key);
+            let expected_report_data = chutes_expected_report_data(expected_nonce, key);
             let payload = serde_json::json!({ "evidence_list": chosen.gpu_evidence }).to_string();
             match crate::nvidia::verify_nvidia(
                 &payload,
@@ -1310,10 +1307,7 @@ fn first_model_attestation(dstack: &DstackFormatResponse) -> Option<&ModelAttest
 
 fn verify_compose_hash(cm: &Option<ComposeManagerAttestation>) -> Option<bool> {
     let cm = cm.as_ref()?;
-    crate::venice::compose_actions_hash_valid(
-        cm.actions.as_ref()?,
-        cm.actions_hash.as_deref()?,
-    )
+    crate::venice::compose_actions_hash_valid(cm.actions.as_ref()?, cm.actions_hash.as_deref()?)
 }
 
 async fn verify_images_against_registry(tcb_info: &Option<serde_json::Value>) -> Option<bool> {

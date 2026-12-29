@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 
 use futures_util::StreamExt;
 
@@ -45,6 +45,7 @@ pub struct AttestationProvenance {
     pub commit_certified: bool,
 }
 
+#[allow(async_fn_in_trait)]
 pub trait AttestationLookup {
     async fn fetch_attestations(
         &self,
@@ -94,16 +95,12 @@ impl AttestationLookup for GithubAttestationApi {
             "https://api.github.com/repos/{github_repository}/attestations/sha256:{digest}"
         );
         let token = crate::tinfoil::ambient_github_token();
-        let json = crate::tinfoil::fetch_github_json_cached(
-            &self.client,
-            &url,
-            token.as_deref(),
-            None,
-        )
-        .await
-        .map_err(|e| AttestationError::Lookup {
-            reason: e.to_string(),
-        })?;
+        let json =
+            crate::tinfoil::fetch_github_json_cached(&self.client, &url, token.as_deref(), None)
+                .await
+                .map_err(|e| AttestationError::Lookup {
+                    reason: e.to_string(),
+                })?;
         Ok(json
             .get("attestations")
             .and_then(|a| a.as_array())
@@ -136,28 +133,26 @@ impl AttestationLookup for GithubAttestationApi {
             serde_json::to_vec(bundle).map_err(|e| AttestationError::NotVerified {
                 reason: format!("attestation bundle re-encode failed: {e}"),
             })?;
-        let verified =
-            crate::c8s::verify_release_signature(manifest, &sigstore_json, identity)
-                .await
-                .map_err(|e| match e {
-                    VerifyError::Decode { reason } => AttestationError::NotVerified { reason },
-                    other => AttestationError::Lookup {
-                        reason: other.to_string(),
-                    },
-                })?;
-        verified.map_err(|reason| {
-            AttestationError::NotVerified {
-                reason: format!("Sigstore verifier rejected the bundle: {reason}"),
-            }
+        let verified = crate::c8s::verify_release_signature(manifest, &sigstore_json, identity)
+            .await
+            .map_err(|e| match e {
+                VerifyError::Decode { reason } => AttestationError::NotVerified { reason },
+                other => AttestationError::Lookup {
+                    reason: other.to_string(),
+                },
+            })?;
+        verified.map_err(|reason| AttestationError::NotVerified {
+            reason: format!("Sigstore verifier rejected the bundle: {reason}"),
         })
     }
 }
 
 /// Keyed by repository, workflow, signer workflow, git ref and digest: two rules that share a
 /// signing repository but pin differently must never reuse each other's result.
-static ATTESTATION_PROVENANCE_CACHE: LazyLock<
-    Mutex<HashMap<String, Arc<Result<AttestationProvenance, AttestationError>>>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type AttestationProvenanceCache =
+    Mutex<HashMap<String, Arc<Result<AttestationProvenance, AttestationError>>>>;
+static ATTESTATION_PROVENANCE_CACHE: LazyLock<AttestationProvenanceCache> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 async fn verify_github_attestation(
     parsed: &crate::registry::ImageDigestRef,
@@ -220,12 +215,11 @@ async fn verify_with_lookup(
             continue;
         }
         let Some(manifest) = manifest.as_deref() else {
-            rejection =
-                Some("registry manifest bytes do not match the image digest".to_string());
+            rejection = Some("registry manifest bytes do not match the image digest".to_string());
             continue;
         };
-        let path = statement["predicate"]["buildDefinition"]["externalParameters"]
-            ["workflow"]["path"]
+        let path = statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"]
+            ["path"]
             .as_str()
             .unwrap_or_default();
         let Some(identity) = rule.identity_for_statement(path) else {
@@ -487,14 +481,9 @@ pub(crate) async fn resolve_compose_image_provenance_with(
     }
 
     let mut pending = Box::pin(
-        futures_util::stream::iter(
-            unique
-                .iter()
-                .enumerate()
-                .map(move |(index, image)| async move {
-                    (index, resolve_one(image, policy, lookup).await)
-                }),
-        )
+        futures_util::stream::iter(unique.iter().enumerate().map(
+            move |(index, image)| async move { (index, resolve_one(image, policy, lookup).await) },
+        ))
         .buffer_unordered(4),
     );
     let mut resolved: Vec<Option<ComposeImageProvenance>> =
@@ -527,7 +516,6 @@ pub(crate) async fn resolve_compose_image_provenance_with(
         .collect();
     ComposeImagesProvenance::from_images(images)
 }
-
 
 async fn resolve_one(
     image: &str,
@@ -596,8 +584,7 @@ mod tests {
     const NEARAI_ATTESTATIONS: &str =
         include_str!("../tests/fixtures/ghattest/nearai-compose-manager-attestations.json");
 
-    const LIVE_DIGEST: &str =
-        "ae4332fdb0bfccf6410bc153a58d0b72a596a989cbb98fd5b6461fe32e079814";
+    const LIVE_DIGEST: &str = "ae4332fdb0bfccf6410bc153a58d0b72a596a989cbb98fd5b6461fe32e079814";
     const CERTBOT_IMAGE: &str =
         "certbot/dns-cloudflare@sha256:742dbd2e61c8709b930712c38958386c3cb3928e09eeb1f1e490600c127e2edb";
 
@@ -621,7 +608,10 @@ mod tests {
     #[test]
     fn recorded_statement_subjects_the_image_digest_and_workflow() {
         let statement = statement();
-        assert!(crate::tinfoil::dsse_subject_digest_matches(&statement, LIVE_DIGEST));
+        assert!(crate::tinfoil::dsse_subject_digest_matches(
+            &statement,
+            LIVE_DIGEST
+        ));
         assert_eq!(
             statement["predicateType"].as_str(),
             Some("https://slsa.dev/provenance/v1")
@@ -838,12 +828,18 @@ mod tests {
         ];
         let lookup = StubLookup::signed();
         let mut policy = ImageProvenancePolicy::default();
-        policy.reviewed_digests.push(crate::policy::ReviewedImageDigest {
-            image: "certbot/dns-cloudflare".to_string(),
-            digest: CERTBOT_IMAGE.split_once("@sha256:").map(|(_, d)| d).unwrap().to_string(),
-            reviewed_by: "test".to_string(),
-            added_on: "2026-11-26".to_string(),
-        });
+        policy
+            .reviewed_digests
+            .push(crate::policy::ReviewedImageDigest {
+                image: "certbot/dns-cloudflare".to_string(),
+                digest: CERTBOT_IMAGE
+                    .split_once("@sha256:")
+                    .map(|(_, d)| d)
+                    .unwrap()
+                    .to_string(),
+                reviewed_by: "test".to_string(),
+                added_on: "2026-11-26".to_string(),
+            });
         let report = resolve(&images, &policy, &lookup).await;
 
         assert_eq!(report.signed, vec![images[0].clone()]);
@@ -851,8 +847,14 @@ mod tests {
         assert_eq!(report.uncovered, vec![images[2].clone()]);
         assert!(!report.all_covered);
         assert_eq!(report.images[0].basis, Some(ProvenanceBasis::Signed));
-        assert_eq!(report.images[0].commit.as_deref(), Some("77abaec8bd6822462714855e1a39c33bf0ff542d"));
-        assert_eq!(report.images[1].basis, Some(ProvenanceBasis::ReviewedDigest));
+        assert_eq!(
+            report.images[0].commit.as_deref(),
+            Some("77abaec8bd6822462714855e1a39c33bf0ff542d")
+        );
+        assert_eq!(
+            report.images[1].basis,
+            Some(ProvenanceBasis::ReviewedDigest)
+        );
         assert!(
             report.images[2]
                 .reason
@@ -867,7 +869,7 @@ mod tests {
         let image = format!("certbot/dns-cloudflare@sha256:{}", synthetic_digest(0x44));
         let lookup = StubLookup::signed();
         let policy = ImageProvenancePolicy::default();
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.uncovered, vec![image]);
         assert_eq!(report.images[0].basis, None);
     }
@@ -876,18 +878,20 @@ mod tests {
     async fn failing_attestation_overrides_the_allowlist() {
         let digest = synthetic_digest(0x66);
         let mut policy = ImageProvenancePolicy::default();
-        policy.reviewed_digests.push(crate::policy::ReviewedImageDigest {
-            image: "nearaidev/compose-manager".to_string(),
-            digest: format!("sha256:{digest}"),
-            reviewed_by: "test".to_string(),
-            added_on: "2026-11-26".to_string(),
-        });
+        policy
+            .reviewed_digests
+            .push(crate::policy::ReviewedImageDigest {
+                image: "nearaidev/compose-manager".to_string(),
+                digest: format!("sha256:{digest}"),
+                reviewed_by: "test".to_string(),
+                added_on: "2026-11-26".to_string(),
+            });
         let image = format!("nearaidev/compose-manager@sha256:{digest}");
         let lookup = StubLookup {
             fail_fetch: true,
             ..StubLookup::signed()
         };
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.uncovered, vec![image]);
         assert!(report.reviewed_digest.is_empty());
         assert_eq!(report.images[0].basis, None);
@@ -906,7 +910,7 @@ mod tests {
             ..StubLookup::signed()
         };
         let policy = ImageProvenancePolicy::default();
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.uncovered, vec![image]);
         assert!(report.images[0]
             .reason
@@ -923,7 +927,7 @@ mod tests {
             ..StubLookup::signed()
         };
         let policy = ImageProvenancePolicy::default();
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.uncovered, vec![image]);
         assert!(report.images[0]
             .reason
@@ -940,7 +944,7 @@ mod tests {
             ..StubLookup::signed()
         };
         let policy = ImageProvenancePolicy::default();
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.uncovered, vec![image]);
         assert!(report.images[0]
             .reason
@@ -958,7 +962,7 @@ mod tests {
             ..StubLookup::signed()
         };
         let policy = ImageProvenancePolicy::default();
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.signed, vec![image]);
         assert_eq!(lookup.verify_calls.get(), 2);
     }
@@ -972,7 +976,7 @@ mod tests {
             ..StubLookup::signed()
         };
         let policy = ImageProvenancePolicy::default();
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.uncovered, vec![image]);
         assert_eq!(report.images[0].basis, None);
     }
@@ -985,7 +989,7 @@ mod tests {
         ] {
             let lookup = StubLookup::signed();
             let policy = ImageProvenancePolicy::default();
-            let report = resolve(&[image.clone()], &policy, &lookup).await;
+            let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
             assert_eq!(report.uncovered, vec![image.clone()]);
             assert!(
                 report.images[0]
@@ -1002,14 +1006,13 @@ mod tests {
         let digest = synthetic_digest(0xBB);
         let image = format!("nearaidev/compose-manager@sha256:{digest}");
         let mut sbom_statement = statement();
-        sbom_statement["predicateType"] =
-            serde_json::json!("https://spdx.dev/Document");
+        sbom_statement["predicateType"] = serde_json::json!("https://spdx.dev/Document");
         let lookup = StubLookup {
             bundles: vec![bundle_with_statement(&sbom_statement), live_bundle()],
             ..StubLookup::signed()
         };
         let policy = ImageProvenancePolicy::default();
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.signed, vec![image]);
         assert!(report.all_covered);
     }
@@ -1017,7 +1020,10 @@ mod tests {
     #[tokio::test]
     async fn hanging_lookup_times_out_uncovered() {
         let images = vec![
-            format!("nearaidev/compose-manager@sha256:{}", synthetic_digest(0xCC)),
+            format!(
+                "nearaidev/compose-manager@sha256:{}",
+                synthetic_digest(0xCC)
+            ),
             CERTBOT_IMAGE.to_string(),
         ];
         let lookup = StubLookup {
@@ -1025,13 +1031,9 @@ mod tests {
             ..StubLookup::signed()
         };
         let policy = ImageProvenancePolicy::default();
-        let report = resolve_compose_image_provenance_with(
-            &images,
-            &policy,
-            Some(&lookup),
-            Duration::ZERO,
-        )
-        .await;
+        let report =
+            resolve_compose_image_provenance_with(&images, &policy, Some(&lookup), Duration::ZERO)
+                .await;
         assert_eq!(report.images.len(), 2);
         assert_eq!(report.uncovered.len(), 2);
         assert!(!report.all_covered);
@@ -1056,7 +1058,7 @@ mod tests {
         };
         let policy = ImageProvenancePolicy::default();
         for _ in 0..2 {
-            let report = resolve(&[image.clone()], &policy, &lookup).await;
+            let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
             assert_eq!(report.uncovered, vec![image.clone()]);
             assert!(report.images[0]
                 .reason
@@ -1092,15 +1094,13 @@ mod tests {
         statement
     }
 
-    const COMPOSE_FILE_EXCERPT: &str = include_str!(
-        "../tests/fixtures/near/compose-prod-pack-small-models-excerpt.yaml"
-    );
+    const COMPOSE_FILE_EXCERPT: &str =
+        include_str!("../tests/fixtures/near/compose-prod-pack-small-models-excerpt.yaml");
 
     #[tokio::test]
     async fn compose_file_images_split_signed_and_uncovered() {
         use sha2::Digest;
-        let expected_sha =
-            hex::encode(sha2::Sha256::digest(COMPOSE_FILE_EXCERPT.as_bytes()));
+        let expected_sha = hex::encode(sha2::Sha256::digest(COMPOSE_FILE_EXCERPT.as_bytes()));
         let (images, unpinned) = crate::venice::verify_compose_file_bytes(
             COMPOSE_FILE_EXCERPT.as_bytes(),
             &expected_sha,
@@ -1173,7 +1173,7 @@ mod tests {
             verify_identity: Some("publish-vllm-v0.34.0-pd-router-r2"),
             ..StubLookup::signed()
         };
-        let report = resolve(&[image.clone()], &policy, &lookup).await;
+        let report = resolve(std::slice::from_ref(&image), &policy, &lookup).await;
         assert_eq!(report.signed, vec![image]);
         assert!(report.all_covered);
         assert!(report.images[0]
@@ -1227,7 +1227,10 @@ mod tests {
             .is_none());
         let provenance = provenance_from_statement(&statement, rule, &identity).unwrap();
         assert_eq!(provenance.workflow, builder);
-        assert_eq!(provenance.source_commit, "ea4560831e503c6ce34d18739476a71ac6e9a9de");
+        assert_eq!(
+            provenance.source_commit,
+            "ea4560831e503c6ce34d18739476a71ac6e9a9de"
+        );
     }
 
     #[tokio::test]
@@ -1297,14 +1300,23 @@ mod tests {
             user_data_hex: None,
             public_key_usable: false,
         };
-        let build = crate::maple::verify_build(&document, &MapleBundle).await.unwrap();
-        assert_eq!(build.source_commit, "901a16509b3092d287f790c13c8a9aa1f2525f1d");
+        let build = crate::maple::verify_build(&document, &MapleBundle)
+            .await
+            .unwrap();
+        assert_eq!(
+            build.source_commit,
+            "901a16509b3092d287f790c13c8a9aa1f2525f1d"
+        );
         assert_eq!(build.runner_environment.as_deref(), Some("self-hosted"));
 
         document.pcrs.insert(2, "00".repeat(48));
-        assert!(crate::maple::verify_build(&document, &MapleBundle).await.is_err());
+        assert!(crate::maple::verify_build(&document, &MapleBundle)
+            .await
+            .is_err());
         document.pcrs.remove(&2);
-        assert!(crate::maple::verify_build(&document, &MapleBundle).await.is_err());
+        assert!(crate::maple::verify_build(&document, &MapleBundle)
+            .await
+            .is_err());
     }
 
     const COMPOSE_MANAGER_MANIFEST: &[u8] =

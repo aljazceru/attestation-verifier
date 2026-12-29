@@ -804,8 +804,7 @@ mod tests {
         assert!(enabled_slugs(&path).unwrap().is_empty());
         assert!(!path.exists());
 
-        set_provider_enabled(&path, "maple", true, Some("trial run"))
-            .expect("enable maple");
+        set_provider_enabled(&path, "maple", true, Some("trial run")).expect("enable maple");
         let enabled = enabled_slugs(&path).unwrap();
         assert_eq!(enabled.iter().collect::<Vec<_>>(), ["maple"]);
 
@@ -867,7 +866,9 @@ mod tests {
 
         let conn = Connection::open(&path).unwrap();
         let runs: i64 = conn
-            .query_row("SELECT COUNT(*) FROM attestation_runs", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM attestation_runs", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(runs, 1);
         let enabled_table: i64 = conn
@@ -974,7 +975,7 @@ mod tests {
                 tls_fingerprint: None,
                 tls_matches: None,
                 tls_endpoint: None,
-                                gateway_quote_verified: None,
+                gateway_quote_verified: None,
                 gateway_tls_bound: None,
                 version: None,
                 last_deploy_tag: None,

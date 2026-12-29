@@ -214,7 +214,12 @@ pub mod test_util {
             params.is_ca = rcgen::IsCa::NoCa;
             params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
             params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial]));
-            let cert = params.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ca.der(), &key).unwrap()).unwrap();
+            let cert = params
+                .signed_by(
+                    &key,
+                    &rcgen::Issuer::from_ca_cert_der(ca.der(), &key).unwrap(),
+                )
+                .unwrap();
             (cert.der().to_vec(), key.serialize_der())
         };
         TestPki {
@@ -229,8 +234,8 @@ pub mod test_util {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
     pub(crate) use super::test_util::{serve_tls, test_pki, OK_RESPONSE};
+    use super::*;
     async fn capture(port: u16, roots: &[reqwest::Certificate]) -> Result<Vec<u8>, TlsPinError> {
         fetch_tls_leaf_capture_with_roots(&format!("127.0.0.1:{port}"), "public-api", roots)
             .await
@@ -241,7 +246,7 @@ pub(crate) mod tests {
     async fn leaf_capture_for_direct_host() {
         let pki = test_pki();
         let addr = serve_tls(&pki.a.0, &pki.a.1, vec![OK_RESPONSE.to_string()]);
-        let der = capture(addr.port(), &[pki.root.clone()])
+        let der = capture(addr.port(), std::slice::from_ref(&pki.root))
             .await
             .expect("leaf capture from the requested endpoint");
         assert_eq!(der, pki.a.0, "must capture the requested endpoint's leaf");
@@ -268,12 +273,11 @@ pub(crate) mod tests {
         );
         let a_addr = serve_tls(&pki.a.0, &pki.a.1, vec![redirect]);
 
-        match capture(a_addr.port(), &[pki.root.clone()]).await {
-            Ok(der) => assert_eq!(
+        if let Ok(der) = capture(a_addr.port(), std::slice::from_ref(&pki.root)).await {
+            assert_eq!(
                 der, pki.a.0,
                 "redirected endpoint's leaf must not be attributed to the requested host"
-            ),
-            Err(_) => {}
+            );
         }
     }
 }

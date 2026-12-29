@@ -138,7 +138,11 @@ fn report_data_matches(report_data_hex: &str, transcript_hash: &[u8; 48]) -> boo
 }
 
 fn parse_route_digest(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 || !value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return None;
     }
     hex::decode(value).ok()?.try_into().ok()
@@ -182,7 +186,10 @@ fn stamp_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), VerifyError> {
         }
         let mut len = 0usize;
         for &b in &rest[..count] {
-            len = len.checked_mul(256).and_then(|l| l.checked_add(b as usize)).ok_or_else(err)?;
+            len = len
+                .checked_mul(256)
+                .and_then(|l| l.checked_add(b as usize))
+                .ok_or_else(err)?;
         }
         (len, &rest[count..])
     };
@@ -258,7 +265,8 @@ fn unmarshal_matched_workload(der: &[u8]) -> Result<MatchedWorkload, VerifyError
     let (tag, name, rest) = stamp_tlv(rest).map_err(|_| malformed())?;
     let (tag2, allowlist_version, rest) = stamp_tlv(rest).map_err(|_| malformed())?;
     let (tag3, digest, rest) = stamp_tlv(rest).map_err(|_| malformed())?;
-    if tag != TAG_IA5STRING || tag2 != TAG_IA5STRING || tag3 != TAG_OCTETSTRING || !rest.is_empty() {
+    if tag != TAG_IA5STRING || tag2 != TAG_IA5STRING || tag3 != TAG_OCTETSTRING || !rest.is_empty()
+    {
         return Err(malformed());
     }
     let name = std::str::from_utf8(name).map_err(|_| malformed())?;
@@ -334,11 +342,10 @@ fn verify_identity_proof(
     signature_b64url: &str,
 ) -> Result<bool, VerifyError> {
     let sig = b64url_decode(signature_b64url)?;
-    let (_, cert) = x509_parser::parse_x509_certificate(leaf_der).map_err(|e| {
-        VerifyError::Certificate {
+    let (_, cert) =
+        x509_parser::parse_x509_certificate(leaf_der).map_err(|e| VerifyError::Certificate {
             reason: format!("mesh leaf parse failed: {e}"),
-        }
-    })?;
+        })?;
     // The signer runs ECDSA-SHA384 over the 48-byte transcript hash, so the hash is the message.
     // "ecdsa-sha384" names the digest, not the curve, so the curve comes from the point length.
     let public_key: &[u8] = cert.public_key().subject_public_key.data.as_ref();
@@ -382,14 +389,20 @@ fn check_bindings(
 
     let version = bundle.version.as_deref().unwrap_or_default();
     if version != LB_BINDING {
-        fail(format!("unexpected receipt version '{version}' (want {LB_BINDING})"));
+        fail(format!(
+            "unexpected receipt version '{version}' (want {LB_BINDING})"
+        ));
         return (out, None, None);
     }
     if bundle.platform.as_deref() != Some("tdx") {
         fail(format!("unsupported platform {:?}", bundle.platform));
         return (out, None, None);
     }
-    out.nonce_echo = bundle.nonce.as_deref().and_then(|n| b64url_decode(n).ok()).as_deref()
+    out.nonce_echo = bundle
+        .nonce
+        .as_deref()
+        .and_then(|n| b64url_decode(n).ok())
+        .as_deref()
         == Some(expected_nonce);
     if !out.nonce_echo {
         fail("receipt nonce does not echo the verifier challenge".to_string());
@@ -409,20 +422,34 @@ fn check_bindings(
         return (out, None, None);
     };
     if proof.algorithm.as_deref() != Some("ecdsa-sha384") {
-        fail(format!("unsupported identity-proof algorithm {:?}", proof.algorithm));
+        fail(format!(
+            "unsupported identity-proof algorithm {:?}",
+            proof.algorithm
+        ));
     }
 
-    let certs = bundle.cds_cert_pem.as_deref().map(parse_pem_chain).unwrap_or_default();
+    let certs = bundle
+        .cds_cert_pem
+        .as_deref()
+        .map(parse_pem_chain)
+        .unwrap_or_default();
     let Some(leaf_der) = certs.first() else {
         fail("cds_cert_pem/ta_cert_pem contains no certificate".to_string());
         return (out, None, None);
     };
     let leaf_hash = Sha256::digest(leaf_der);
-    let committed_ca = proof.mesh_ca_sha256.as_deref().and_then(|v| b64url_decode(v).ok());
+    let committed_ca = proof
+        .mesh_ca_sha256
+        .as_deref()
+        .and_then(|v| b64url_decode(v).ok());
     let ca_der = certs[1..]
         .iter()
         .find(|der| committed_ca.as_deref() == Some(Sha256::digest(der).as_slice()));
-    let leaf_ok = proof.leaf_sha256.as_deref().and_then(|v| b64url_decode(v).ok()).as_deref()
+    let leaf_ok = proof
+        .leaf_sha256
+        .as_deref()
+        .and_then(|v| b64url_decode(v).ok())
+        .as_deref()
         == Some(leaf_hash.as_slice());
     out.cert_fingerprints_match = leaf_ok && ca_der.is_some();
     if !leaf_ok {
@@ -458,8 +485,9 @@ fn check_bindings(
                 }
             } else {
                 fail("mesh leaf is not a currently valid certificate signed by the committed mesh CA".to_string());
-                out.matched_workload_error =
-                    Some("the mesh-leaf chain did not verify, so the stamp is untrusted".to_string());
+                out.matched_workload_error = Some(
+                    "the mesh-leaf chain did not verify, so the stamp is untrusted".to_string(),
+                );
             }
         }
         _ => {
@@ -474,7 +502,10 @@ fn check_bindings(
         return (out, None, Some(leaf_der.clone()));
     };
     let observed = Sha256::digest(serving_leaf_der);
-    let committed = bundle.serving_leaf_sha256.as_deref().and_then(|v| b64url_decode(v).ok());
+    let committed = bundle
+        .serving_leaf_sha256
+        .as_deref()
+        .and_then(|v| b64url_decode(v).ok());
     out.serving_leaf_match = Some(committed.as_deref() == Some(observed.as_slice()));
     if out.serving_leaf_match == Some(false) {
         fail("serving_leaf_sha256 does not name the TLS leaf on this connection".to_string());
@@ -490,8 +521,12 @@ async fn verify_bundle(
     serving_leaf_der: Option<&[u8]>,
     policy: &TdxPolicy,
 ) -> C8sReceiptOutcome {
-    let (mut out, transcript, leaf_der) =
-        check_bindings(bundle, expected_nonce, serving_leaf_der, x509_parser::time::ASN1Time::now());
+    let (mut out, transcript, leaf_der) = check_bindings(
+        bundle,
+        expected_nonce,
+        serving_leaf_der,
+        x509_parser::time::ASN1Time::now(),
+    );
     let quote_b64 = match bundle.evidence.as_ref().and_then(|e| e.quote.as_deref()) {
         Some(q) => q,
         None => {
@@ -511,10 +546,15 @@ async fn verify_bundle(
             if let Some(hash) = transcript {
                 out.transcript_binds_report_data = report_data_matches(&tdx.report_data, &hash);
                 if !out.transcript_binds_report_data {
-                    out.errors
-                        .push("report_data does not match the recomputed attest-lb transcript".to_string());
+                    out.errors.push(
+                        "report_data does not match the recomputed attest-lb transcript"
+                            .to_string(),
+                    );
                 }
-                let signature = bundle.identity_proof.as_ref().and_then(|p| p.signature.as_deref());
+                let signature = bundle
+                    .identity_proof
+                    .as_ref()
+                    .and_then(|p| p.signature.as_deref());
                 match (leaf_der.as_deref(), signature) {
                     (Some(leaf), Some(sig)) => match verify_identity_proof(leaf, &hash, sig) {
                         Ok(true) => out.identity_proof_verified = true,
@@ -523,7 +563,9 @@ async fn verify_bundle(
                             .push("mesh identity proof signature did not verify".to_string()),
                         Err(e) => out.errors.push(format!("identity proof check failed: {e}")),
                     },
-                    _ => out.errors.push("identity_proof.signature missing".to_string()),
+                    _ => out
+                        .errors
+                        .push("identity_proof.signature missing".to_string()),
                 }
             }
             out.tdx = Some(tdx);
@@ -533,7 +575,8 @@ async fn verify_bundle(
             if let Some(crate::error::RejectedEvidence::Tdx(tdx)) = e.rejected_evidence() {
                 out.tdx = Some(tdx.clone());
             }
-            out.errors.push(format!("TDX quote verification failed: {e}"));
+            out.errors
+                .push(format!("TDX quote verification failed: {e}"));
         }
     }
     out
@@ -547,7 +590,12 @@ pub async fn verify_front_door(
     use rand::Rng;
     rand::rng().fill_bytes(&mut nonce_bytes);
     let nonce_b64 = B64URL.encode(nonce_bytes);
-    let url = format!("{}{}?nonce={}", origin.trim_end_matches('/'), ATTEST_LB_PATH, nonce_b64);
+    let url = format!(
+        "{}{}?nonce={}",
+        origin.trim_end_matches('/'),
+        ATTEST_LB_PATH,
+        nonce_b64
+    );
 
     // Default rustls WebPKI validation stays on: in acme mode the attested
     // serving leaf must also be a publicly trusted certificate for the host.
@@ -573,7 +621,9 @@ pub async fn verify_front_door(
         .and_then(|info| info.peer_certificate())
         .map(<[u8]>::to_vec);
     if let Some(der) = serving_leaf_der.as_deref() {
-        let host = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_string));
+        let host = reqwest::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string));
         crate::evidence::record_bytes(
             "tls-leaf-certificate",
             "application/pkix-cert",
@@ -599,22 +649,29 @@ pub async fn verify_front_door(
             reason: format!("attest-lb endpoint returned HTTP {status}"),
         });
     }
-    let bundle: AttestLbBundle = serde_json::from_slice(&body).map_err(|e| VerifyError::Decode {
-        reason: format!("attest-lb bundle parse failed: {e}"),
-    })?;
+    let bundle: AttestLbBundle =
+        serde_json::from_slice(&body).map_err(|e| VerifyError::Decode {
+            reason: format!("attest-lb bundle parse failed: {e}"),
+        })?;
     if bundle.nonce.as_deref() != Some(nonce_b64.as_str()) {
         return Err(VerifyError::NonceMismatch {
             expected: nonce_b64,
-            actual: bundle.nonce.clone().unwrap_or_else(|| "<missing>".to_string()),
+            actual: bundle
+                .nonce
+                .clone()
+                .unwrap_or_else(|| "<missing>".to_string()),
         });
     }
 
     let receipt = verify_bundle(&bundle, &nonce_bytes, serving_leaf_der.as_deref(), policy).await;
-    let tls_leaf_bound = receipt.transcript_binds_report_data && receipt.serving_leaf_match == Some(true);
+    let tls_leaf_bound =
+        receipt.transcript_binds_report_data && receipt.serving_leaf_match == Some(true);
     Ok(C8sFrontDoorResult {
         source_url: url,
         generation: bundle.generation.filter(|g| !g.is_empty()),
-        observed_tls_leaf_sha256: serving_leaf_der.as_ref().map(|der| hex::encode(Sha256::digest(der))),
+        observed_tls_leaf_sha256: serving_leaf_der
+            .as_ref()
+            .map(|der| hex::encode(Sha256::digest(der))),
         tls_leaf_bound,
         receipt,
     })
@@ -823,7 +880,6 @@ impl C8sReleasePins {
     }
 }
 
-
 /// GitHub `releases/download` URLs redirect to `*.githubusercontent.com` asset hosts. Any other
 /// host, or a downgrade off HTTPS, is refused.
 fn github_release_redirect_host_allowed(url: &reqwest::Url) -> bool {
@@ -882,12 +938,9 @@ pub(crate) async fn fetch_get(
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| VerifyError::Network {
-            reason: format!("{kind} fetch failed: {e}"),
-        })?;
+    let response = request.send().await.map_err(|e| VerifyError::Network {
+        reason: format!("{kind} fetch failed: {e}"),
+    })?;
     let status = response.status();
     let headers = response.headers().clone();
     let body = crate::evidence::bounded_response_body(response, max_bytes)
@@ -915,13 +968,7 @@ async fn fetch_bounded(
     max_bytes: u64,
 ) -> Result<Fetched, VerifyError> {
     let fetched = fetch_unrecorded(client, url, kind, max_bytes).await?;
-    crate::evidence::record_http_response(
-        kind,
-        url,
-        fetched.0.as_u16(),
-        &fetched.1,
-        &fetched.2,
-    );
+    crate::evidence::record_http_response(kind, url, fetched.0.as_u16(), &fetched.1, &fetched.2);
     require_success(kind, fetched.0)?;
     Ok(fetched)
 }
@@ -986,7 +1033,12 @@ pub(crate) async fn verify_release_signature_with_root(
     if matches!(error, VerificationError::Signature(_)) {
         if let Some(rebound) = rebind_dsse_envelope_hash(sigstore_json, &rekor_keys) {
             if verifier
-                .verify(std::io::Cursor::new(bundle), parse(&rebound)?, &policy, true)
+                .verify(
+                    std::io::Cursor::new(bundle),
+                    parse(&rebound)?,
+                    &policy,
+                    true,
+                )
                 .await
                 .is_ok()
             {
@@ -1015,12 +1067,8 @@ pub(crate) fn rekor_entry_signed(
             .as_i64()
             .or_else(|| value.as_str()?.parse::<i64>().ok())
     }
-    let body_bytes = B64
-        .decode(entry.get("canonicalizedBody")?.as_str()?)
-        .ok()?;
-    let log_id = B64
-        .decode(entry.pointer("/logId/keyId")?.as_str()?)
-        .ok()?;
+    let body_bytes = B64.decode(entry.get("canonicalizedBody")?.as_str()?).ok()?;
+    let log_id = B64.decode(entry.pointer("/logId/keyId")?.as_str()?).ok()?;
     let rekor_key =
         CosignVerificationKey::try_from_der(rekor_keys.get(&hex::encode(&log_id))?).ok()?;
     let timestamp = B64
@@ -1064,9 +1112,7 @@ fn rebind_dsse_envelope_hash(
 
     let mut bundle: serde_json::Value = serde_json::from_slice(sigstore_json).ok()?;
     let envelope = bundle.get("dsseEnvelope")?;
-    let payload = B64
-        .decode(envelope.get("payload")?.as_str()?)
-        .ok()?;
+    let payload = B64.decode(envelope.get("payload")?.as_str()?).ok()?;
     let payload_type = envelope.get("payloadType")?.as_str()?;
     let [signature] = envelope.get("signatures")?.as_array()?.as_slice() else {
         return None;
@@ -1077,9 +1123,7 @@ fn rebind_dsse_envelope_hash(
     {
         return None;
     }
-    let sig = B64
-        .decode(signature.get("sig")?.as_str()?)
-        .ok()?;
+    let sig = B64.decode(signature.get("sig")?.as_str()?).ok()?;
     let with_keyid = envelope_hash(&payload, payload_type, &sig, true);
     let as_crate = envelope_hash(&payload, payload_type, &sig, false);
 
@@ -1099,9 +1143,7 @@ fn rebind_dsse_envelope_hash(
         return None;
     }
     logged["value"] = as_crate.into();
-    entry["canonicalizedBody"] = B64
-        .encode(serde_json::to_vec(&body).ok()?)
-        .into();
+    entry["canonicalizedBody"] = B64.encode(serde_json::to_vec(&body).ok()?).into();
     serde_json::to_vec(&bundle).ok()
 }
 
@@ -1143,8 +1185,7 @@ impl ReleaseSource for GithubReleases {
             "https://api.github.com/repos/{RELEASE_REPO}/releases?per_page={RELEASE_PAGE_SIZE}"
         );
         // Anonymous by policy: no GitHub token is sent for this repository.
-        let page =
-            crate::tinfoil::fetch_github_json_cached(&self.client, &url, None, None).await?;
+        let page = crate::tinfoil::fetch_github_json_cached(&self.client, &url, None, None).await?;
         production_releases_with_bundle(&page)
     }
 
@@ -1199,9 +1240,7 @@ struct Examined {
 
 impl Examined {
     fn outcome(&self) -> ReleaseMatch {
-        self.pins
-            .as_ref()
-            .map_or(ReleaseMatch::Unusable, classify)
+        self.pins.as_ref().map_or(ReleaseMatch::Unusable, classify)
     }
 }
 
@@ -1220,7 +1259,10 @@ fn classify(pins: &C8sReleasePins) -> ReleaseMatch {
     }
     if !pins.bundle_names_allowlist {
         // v2: the live allowlist names its release; only that one is compared.
-        return match (pins.live_allowlist_names_release, pins.live_allowlist_matches_release) {
+        return match (
+            pins.live_allowlist_names_release,
+            pins.live_allowlist_matches_release,
+        ) {
             (Some(false), _) => ReleaseMatch::AllowlistNamesOtherRelease,
             (Some(true), Some(true)) => ReleaseMatch::Matched,
             (Some(true), Some(false)) => ReleaseMatch::AllowlistDiffers,
@@ -1260,11 +1302,7 @@ async fn examine_release(
         })?;
     pins.bundle_release_name = parsed["release"]["name"].as_str().map(str::to_string);
     pins.bundle_schema = parsed["schema"].as_str().map(str::to_string);
-    let measurement = |key: &str| {
-        parsed[key]
-            .as_str()
-            .map(|value| value.to_ascii_lowercase())
-    };
+    let measurement = |key: &str| parsed[key].as_str().map(|value| value.to_ascii_lowercase());
     if let Some(tdx) = tdx {
         pins.mrtd_match = measurement("mrtd").map(|m| m == tdx.mr_td.to_ascii_lowercase());
         pins.rtmr1_match = measurement("rtmr1").map(|m| m == tdx.rtmr1.to_ascii_lowercase());
@@ -1311,7 +1349,8 @@ async fn examine_release(
                     pins.live_allowlist_matches_release =
                         live_allowlist.map(|live| live == allowlist.2.as_slice());
                     if pins.live_allowlist_matches_release.is_some() {
-                        pins.live_allowlist_method = Some(LiveAllowlistMethod::ReleaseAllowlistBytes);
+                        pins.live_allowlist_method =
+                            Some(LiveAllowlistMethod::ReleaseAllowlistBytes);
                     }
                 }
                 trace.push(("c8s-release-allowlist", allowlist_url, allowlist));
@@ -1369,8 +1408,14 @@ fn named_release(
     policy: &serde_json::Value,
     gateway_workloads: &[String],
 ) -> Result<NamedRelease, String> {
-    let Some(workloads) = policy.get("workloads").and_then(serde_json::Value::as_object) else {
-        return Err("it found no workloads object in the live allowlist to read the named release from".to_string());
+    let Some(workloads) = policy
+        .get("workloads")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Err(
+            "it found no workloads object in the live allowlist to read the named release from"
+                .to_string(),
+        );
     };
     let Some((name, gateway)) = gateway_workloads.iter().find_map(|name| {
         workloads
@@ -1389,7 +1434,10 @@ fn named_release(
             "it found no CI_FRAMEWORK_RELEASE_BUNDLE_SHA256 in the first container of the live allowlist's {name} workload"
         ));
     };
-    let Some(hex) = bundle.strip_prefix("sha256:").filter(|hex| is_sha256_hex(hex)) else {
+    let Some(hex) = bundle
+        .strip_prefix("sha256:")
+        .filter(|hex| is_sha256_hex(hex))
+    else {
         return Err(format!(
             "the live allowlist's {name} workload names CI_FRAMEWORK_RELEASE_BUNDLE_SHA256 {:?}, which it cannot read as sha256: and 64 hex digits",
             clip(bundle, 80)
@@ -1397,7 +1445,9 @@ fn named_release(
     };
     Ok(NamedRelease {
         workload: name.clone(),
-        release: values["CI_FRAMEWORK_RELEASE"].as_str().map(|release| clip(release, 64)),
+        release: values["CI_FRAMEWORK_RELEASE"]
+            .as_str()
+            .map(|release| clip(release, 64)),
         bundle_sha256: hex.to_ascii_lowercase(),
     })
 }
@@ -1453,27 +1503,50 @@ fn component_differences(live: &serde_json::Value, set: &serde_json::Value) -> V
         found.push(format!("version {} is not in the set", clip(version, 40)));
     }
     for version in set.keys().filter(|version| !live.contains_key(*version)) {
-        found.push(format!("version {} of the set is missing", clip(version, 40)));
+        found.push(format!(
+            "version {} of the set is missing",
+            clip(version, 40)
+        ));
     }
     for (version, live_version) in live {
-        let Some(set_version) = set.get(version) else { continue };
+        let Some(set_version) = set.get(version) else {
+            continue;
+        };
         if live_version == set_version {
             continue;
         }
-        let entries = |value: &serde_json::Value| value.get("entries").and_then(serde_json::Value::as_object).cloned();
+        let entries = |value: &serde_json::Value| {
+            value
+                .get("entries")
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+        };
         match (entries(live_version), entries(set_version)) {
             (Some(live_entries), Some(set_entries)) => {
                 for (name, entry) in &live_entries {
                     match set_entries.get(name) {
-                        None => found.push(format!("entry {} of {} is not in the set", clip(name, 63), clip(version, 40))),
-                        Some(expected) if expected != entry => {
-                            found.push(format!("entry {} of {} differs", clip(name, 63), clip(version, 40)))
-                        }
+                        None => found.push(format!(
+                            "entry {} of {} is not in the set",
+                            clip(name, 63),
+                            clip(version, 40)
+                        )),
+                        Some(expected) if expected != entry => found.push(format!(
+                            "entry {} of {} differs",
+                            clip(name, 63),
+                            clip(version, 40)
+                        )),
                         Some(_) => {}
                     }
                 }
-                for name in set_entries.keys().filter(|name| !live_entries.contains_key(*name)) {
-                    found.push(format!("entry {} of {} is missing", clip(name, 63), clip(version, 40)));
+                for name in set_entries
+                    .keys()
+                    .filter(|name| !live_entries.contains_key(*name))
+                {
+                    found.push(format!(
+                        "entry {} of {} is missing",
+                        clip(name, 63),
+                        clip(version, 40)
+                    ));
                 }
                 let mut live_rest = live_version.clone();
                 let mut set_rest = set_version.clone();
@@ -1483,7 +1556,10 @@ fn component_differences(live: &serde_json::Value, set: &serde_json::Value) -> V
                     }
                 }
                 if live_rest != set_rest {
-                    found.push(format!("version {} differs outside its entries", clip(version, 40)));
+                    found.push(format!(
+                        "version {} differs outside its entries",
+                        clip(version, 40)
+                    ));
                 }
             }
             _ => found.push(format!("version {} differs", clip(version, 40))),
@@ -1527,10 +1603,17 @@ fn compare_policy(
     set_label: &str,
 ) -> PolicyComparison {
     let Some(object) = policy.as_object() else {
-        return PolicyComparison::NotCompared("it could not read the live allowlist as a JSON object".to_string());
+        return PolicyComparison::NotCompared(
+            "it could not read the live allowlist as a JSON object".to_string(),
+        );
     };
-    let Some(set_components) = component_set.get("components").filter(|components| components.is_object()) else {
-        return PolicyComparison::NotCompared(format!("it found no components object in the {set_label} it fetched"));
+    let Some(set_components) = component_set
+        .get("components")
+        .filter(|components| components.is_object())
+    else {
+        return PolicyComparison::NotCompared(format!(
+            "it found no components object in the {set_label} it fetched"
+        ));
     };
     let mut differences = Vec::new();
     let mut not_compared = None;
@@ -1570,17 +1653,28 @@ fn compare_policy(
         ));
     }
 
-    let workloads = object.get("workloads").and_then(serde_json::Value::as_object);
+    let workloads = object
+        .get("workloads")
+        .and_then(serde_json::Value::as_object);
     let Some(workloads) = workloads else {
         return if differences.is_empty() {
-            PolicyComparison::NotCompared("it found no workloads object in the live allowlist".to_string())
+            PolicyComparison::NotCompared(
+                "it found no workloads object in the live allowlist".to_string(),
+            )
         } else {
             PolicyComparison::Differs(bounded(differences))
         };
     };
 
-    for version in components.as_object().into_iter().flat_map(|versions| versions.values()) {
-        let Some(entries) = version.get("entries").and_then(serde_json::Value::as_object) else {
+    for version in components
+        .as_object()
+        .into_iter()
+        .flat_map(|versions| versions.values())
+    {
+        let Some(entries) = version
+            .get("entries")
+            .and_then(serde_json::Value::as_object)
+        else {
             continue;
         };
         for (name, entry) in entries {
@@ -1601,7 +1695,8 @@ fn compare_policy(
     }
 
     let release_digests = release_image_digests(bundle);
-    let mut live_digests: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    let mut live_digests: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
     for (name, workload) in workloads {
         for key in ["initContainers", "containers"] {
             match workload.get(key) {
@@ -1649,7 +1744,9 @@ fn compare_policy(
     } else if let Some(reason) = not_compared {
         PolicyComparison::NotCompared(reason)
     } else {
-        PolicyComparison::Matches { images: live_digests.len() }
+        PolicyComparison::Matches {
+            images: live_digests.len(),
+        }
     }
 }
 
@@ -1661,15 +1758,18 @@ async fn compare_live_policy(
     pins: &mut C8sReleasePins,
     trace: &mut Trace,
 ) {
-    pins.c8s_release = bundle["c8s"]["release"].as_str().map(|release| clip(release, 64));
+    pins.c8s_release = bundle["c8s"]["release"]
+        .as_str()
+        .map(|release| clip(release, 64));
     let Some(live) = live else {
         return;
     };
     let policy: serde_json::Value = match serde_json::from_slice(live.bytes) {
         Ok(policy) => policy,
         Err(e) => {
-            pins.live_allowlist_compare_error =
-                Some(format!("it could not parse the live allowlist as one JSON document ({e})"));
+            pins.live_allowlist_compare_error = Some(format!(
+                "it could not parse the live allowlist as one JSON document ({e})"
+            ));
             return;
         }
     };
@@ -1707,8 +1807,9 @@ async fn compare_live_policy(
     {
         Ok(fetched) => fetched,
         Err(e) => {
-            pins.live_allowlist_compare_error =
-                Some(format!("it could not fetch the {set_label} the bundle pins ({e})"));
+            pins.live_allowlist_compare_error = Some(format!(
+                "it could not fetch the {set_label} the bundle pins ({e})"
+            ));
             return;
         }
     };
@@ -1756,7 +1857,12 @@ fn is_json_content_type(headers: &reqwest::header::HeaderMap) -> bool {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
-            let media_type = value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+            let media_type = value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
             media_type == "application/json"
                 || (media_type.starts_with("application/") && media_type.ends_with("+json"))
         })
@@ -1770,23 +1876,17 @@ struct LiveAllowlist {
 
 async fn fetch_live_allowlist(client: &reqwest::Client, origin: &str) -> LiveAllowlist {
     let url = format!("{}{}", origin.trim_end_matches('/'), ALLOWLIST_PATH);
-    let (_, headers, body) = match fetch_bounded(
-        client,
-        &url,
-        "c8s-live-allowlist",
-        4 * 1024 * 1024,
-    )
-    .await
-    {
-        Ok(fetched) => fetched,
-        Err(e) => {
-            return LiveAllowlist {
-                body: None,
-                sha256: None,
-                error: Some(e.to_string()),
+    let (_, headers, body) =
+        match fetch_bounded(client, &url, "c8s-live-allowlist", 4 * 1024 * 1024).await {
+            Ok(fetched) => fetched,
+            Err(e) => {
+                return LiveAllowlist {
+                    body: None,
+                    sha256: None,
+                    error: Some(e.to_string()),
+                }
             }
-        }
-    };
+        };
     if !is_json_content_type(&headers) {
         let content_type = headers
             .get(reqwest::header::CONTENT_TYPE)
@@ -1952,7 +2052,9 @@ pub(crate) fn verify_routes_token_bound(
         return not_proven("the routes token header is malformed".to_string());
     };
     if header.get("crit").is_some() {
-        return not_proven("the routes token header carries crit, and no JWS extension is supported".to_string());
+        return not_proven(
+            "the routes token header carries crit, and no JWS extension is supported".to_string(),
+        );
     }
     if header["alg"] != "ES256" {
         return not_proven(format!(
@@ -1981,10 +2083,14 @@ pub(crate) fn verify_routes_token_bound(
     };
     // Implied by recovery; checked anyway so crediting never rests on the recovery arithmetic alone.
     if key.verify(signing_input.as_bytes(), &signature).is_err() {
-        return not_proven(format!("the routes token signature did not verify under the {label} key"));
+        return not_proven(format!(
+            "the routes token signature did not verify under the {label} key"
+        ));
     }
     let operator_key_sha256 = hex::encode(Sha256::digest(&spki));
-    let bound = format!("the routes token signed by the {label} operator key (SPKI sha256 {operator_key_sha256})");
+    let bound = format!(
+        "the routes token signed by the {label} operator key (SPKI sha256 {operator_key_sha256})"
+    );
     let Some(claims) = json(claims_b64) else {
         return not_proven(format!("{bound} carries malformed claims"));
     };
@@ -2004,9 +2110,13 @@ pub(crate) fn verify_routes_token_bound(
         ));
     }
     if claims["pbh"].as_str() != Some(B64URL.encode(Sha256::digest(manifest)).as_str()) {
-        return RoutesToken::OtherManifest { operator_key_sha256 };
+        return RoutesToken::OtherManifest {
+            operator_key_sha256,
+        };
     }
-    RoutesToken::OperatorBound { operator_key_sha256 }
+    RoutesToken::OperatorBound {
+        operator_key_sha256,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2065,16 +2175,21 @@ async fn note_routes_token(
             }
         }
         _ => RoutesToken::NotProven(
-            "the front-door quote did not verify, so its RTMR3 cannot bind the operator key".to_string(),
+            "the front-door quote did not verify, so its RTMR3 cannot bind the operator key"
+                .to_string(),
         ),
     };
     match outcome {
-        RoutesToken::OperatorBound { operator_key_sha256 } => {
+        RoutesToken::OperatorBound {
+            operator_key_sha256,
+        } => {
             pins.route_token_verified = Some(true);
             pins.route_token_operator_key_sha256 = Some(operator_key_sha256);
             pins.route_token_key_binding = Some(binding);
         }
-        RoutesToken::OtherManifest { operator_key_sha256 } => {
+        RoutesToken::OtherManifest {
+            operator_key_sha256,
+        } => {
             pins.route_token_verified = Some(false);
             pins.route_token_operator_key_sha256 = Some(operator_key_sha256);
             pins.route_token_key_binding = Some(binding);
@@ -2101,9 +2216,12 @@ async fn pin_routes(
         })?;
     let manifest = decode_manifest(&response)?;
     note_routes_token(pins, &response, &manifest, receipt, origin, tdx_policy).await;
-    let attested = receipt.route_digest.as_deref().ok_or_else(|| VerifyError::Decode {
-        reason: "front-door receipt carried no route digest".to_string(),
-    })?;
+    let attested = receipt
+        .route_digest
+        .as_deref()
+        .ok_or_else(|| VerifyError::Decode {
+            reason: "front-door receipt carried no route digest".to_string(),
+        })?;
     pins.route_digest_match =
         Some(attested.eq_ignore_ascii_case(&hex::encode(Sha256::digest(&manifest))));
     pins.route_manifest_pinned = Some(route_manifest_pinned(
@@ -2122,10 +2240,7 @@ const RELEASE_BUNDLE_ASSETS: [&str; 2] = ["release-bundle.json", "release-bundle
 
 /// `vMAJOR.MINOR.PATCH` only: staging and pre-release tags are never trust anchors.
 pub(crate) fn is_production_release_tag(tag: &str) -> bool {
-    let Some((major, rest)) = tag
-        .strip_prefix('v')
-        .and_then(|tag| tag.split_once('.'))
-    else {
+    let Some((major, rest)) = tag.strip_prefix('v').and_then(|tag| tag.split_once('.')) else {
         return false;
     };
     let Some((minor, patch)) = rest.split_once('.') else {
@@ -2207,7 +2322,10 @@ async fn examine_into(
                     .as_ref()
                     .is_some_and(|pins| pins.release_allowlist_sha256_match.is_none());
             if undecided {
-                let pins = examined.pins.as_ref().expect("a classified release has pins");
+                let pins = examined
+                    .pins
+                    .as_ref()
+                    .expect("a classified release has pins");
                 search.undecided = Some((
                     tag,
                     pins.sigstore_error
@@ -2260,9 +2378,10 @@ async fn search_releases(
         Ok(tags) => {
             // An error from the remembered release is dropped if the list re-examines that tag
             // and restored after the loop otherwise, so the search stays inconclusive.
-            let carried = search.error.take().filter(|_| {
-                !remembered.as_ref().is_some_and(|tag| tags.contains(tag))
-            });
+            let carried = search
+                .error
+                .take()
+                .filter(|_| !remembered.as_ref().is_some_and(|tag| tags.contains(tag)));
             for (index, tag) in tags.into_iter().enumerate() {
                 if remembered_examined && Some(&tag) == remembered.as_ref() {
                     // Already examined as the hint; only its place in the list is noted.
@@ -2278,8 +2397,16 @@ async fn search_releases(
                             .as_ref()
                             .is_some_and(|pins| pins.sigstore_verified.is_some())
                 });
-                examine_into(&mut search, source, tag, tdx, live, first_listed, Some(index))
-                    .await;
+                examine_into(
+                    &mut search,
+                    source,
+                    tag,
+                    tdx,
+                    live,
+                    first_listed,
+                    Some(index),
+                )
+                .await;
                 if search.matched || search.named || search.error.is_some() {
                     break;
                 }
@@ -2314,20 +2441,22 @@ fn conclude_search(search: ReleaseSearch) -> C8sReleasePins {
             .as_ref()
             .is_some_and(C8sReleasePins::names_node_image)
     };
-    let rank = |examined: &Examined| {
-        match examined.outcome() {
-            ReleaseMatch::AllowlistDiffers => 0,
-            ReleaseMatch::AllowlistAssetUnverified => 1,
-            ReleaseMatch::WrongIdentity => 2,
-            _ => 3,
-        }
+    let rank = |examined: &Examined| match examined.outcome() {
+        ReleaseMatch::AllowlistDiffers => 0,
+        ReleaseMatch::AllowlistAssetUnverified => 1,
+        ReleaseMatch::WrongIdentity => 2,
+        _ => 3,
     };
     let naming = examined
         .iter()
         .enumerate()
-        .filter(|(_, examined)| signature_verified(examined) && image_named(&examined))
+        .filter(|(_, examined)| signature_verified(examined) && image_named(examined))
         .min_by_key(|(position, examined)| {
-            (rank(examined), examined.list_index.unwrap_or(usize::MAX), *position)
+            (
+                rank(examined),
+                examined.list_index.unwrap_or(usize::MAX),
+                *position,
+            )
         })
         .map(|(position, _)| position);
     let position = examined
@@ -2415,7 +2544,10 @@ pub fn set_remembered_release_path(path: impl Into<PathBuf>) {
 }
 
 fn remembered_release_path() -> Option<PathBuf> {
-    REMEMBERED_RELEASE_PATH.lock().ok().and_then(|slot| slot.clone())
+    REMEMBERED_RELEASE_PATH
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
 }
 
 /// Only a hint: it is verified like any other candidate.
@@ -2428,7 +2560,7 @@ fn remembered_release() -> Option<String> {
     (file.version == 1
         && is_production_release_tag(&file.tag)
         && crate::tinfoil::is_safe_release_tag(&file.tag))
-        .then_some(file.tag)
+    .then_some(file.tag)
 }
 
 /// Callers must serialise writers.
@@ -2527,7 +2659,16 @@ pub async fn verify_release_pins(
     if matched {
         remember_release(&pins.release_tag);
     }
-    if let Err(e) = pin_routes(&routes_client, origin, receipt, policy, tdx_policy, &mut pins).await {
+    if let Err(e) = pin_routes(
+        &routes_client,
+        origin,
+        receipt,
+        policy,
+        tdx_policy,
+        &mut pins,
+    )
+    .await
+    {
         pins.route_error = Some(e.to_string());
         pins.route_error_is_transient = Some(e.is_transient());
     }
@@ -2569,7 +2710,6 @@ fn serve_once(
 mod tests {
     use super::*;
 
-
     #[test]
     fn github_release_redirect_allows_only_https_github_asset_hosts() {
         let allowed = [
@@ -2607,7 +2747,9 @@ mod tests {
         .unwrap();
         Capture {
             nonce: b64url_decode(v["nonce"].as_str().unwrap()).unwrap(),
-            serving_leaf: B64.decode(v["serving_leaf_der_b64"].as_str().unwrap()).unwrap(),
+            serving_leaf: B64
+                .decode(v["serving_leaf_der_b64"].as_str().unwrap())
+                .unwrap(),
             bundle: v["bundle"].clone(),
         }
     }
@@ -2617,7 +2759,9 @@ mod tests {
     }
 
     fn quote_report_data_hex(bundle: &serde_json::Value) -> String {
-        let quote = B64.decode(bundle["evidence"]["quote"].as_str().unwrap()).unwrap();
+        let quote = B64
+            .decode(bundle["evidence"]["quote"].as_str().unwrap())
+            .unwrap();
         // TDX v4 quote: 48-byte header, report_data at TD report offset 520.
         hex::encode(&quote[568..632])
     }
@@ -2629,17 +2773,27 @@ mod tests {
     #[test]
     fn live_capture_binds_nonce_serving_leaf_mesh_identity_and_route() {
         let c = capture();
-        let (out, transcript, leaf) =
-            check_bindings(&parse(&c.bundle), &c.nonce, Some(&c.serving_leaf), capture_time());
+        let (out, transcript, leaf) = check_bindings(
+            &parse(&c.bundle),
+            &c.nonce,
+            Some(&c.serving_leaf),
+            capture_time(),
+        );
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         assert!(out.nonce_echo && out.cert_fingerprints_match && out.leaf_signed_by_ca);
         assert_eq!(out.serving_leaf_match, Some(true));
         let transcript = transcript.unwrap();
-        assert!(report_data_matches(&quote_report_data_hex(&c.bundle), &transcript));
+        assert!(report_data_matches(
+            &quote_report_data_hex(&c.bundle),
+            &transcript
+        ));
         let sig = c.bundle["identity_proof"]["signature"].as_str().unwrap();
         assert!(verify_identity_proof(&leaf.unwrap(), &transcript, sig).unwrap());
         // The stamp digest is the sha256 of the v0.16.2 release allowlist.
-        let stamp = out.matched_workload.as_ref().expect("capture leaf carries the stamp");
+        let stamp = out
+            .matched_workload
+            .as_ref()
+            .expect("capture leaf carries the stamp");
         assert_eq!(stamp.name, "c8s-router-7210bdeb078b");
         assert_eq!(stamp.allowlist_version, "3");
         assert_eq!(
@@ -2655,15 +2809,23 @@ mod tests {
         let rd = quote_report_data_hex(&c.bundle);
         let mut other_leaf = c.serving_leaf.clone();
         other_leaf[100] ^= 1;
-        let (out, transcript, _) =
-            check_bindings(&parse(&c.bundle), &c.nonce, Some(&other_leaf), capture_time());
+        let (out, transcript, _) = check_bindings(
+            &parse(&c.bundle),
+            &c.nonce,
+            Some(&other_leaf),
+            capture_time(),
+        );
         assert_eq!(out.serving_leaf_match, Some(false));
         assert!(!report_data_matches(&rd, &transcript.unwrap()));
 
         let mut bundle = c.bundle.clone();
         bundle["route_digest"] = "00".repeat(32).into();
-        let (_, transcript, _) =
-            check_bindings(&parse(&bundle), &c.nonce, Some(&c.serving_leaf), capture_time());
+        let (_, transcript, _) = check_bindings(
+            &parse(&bundle),
+            &c.nonce,
+            Some(&c.serving_leaf),
+            capture_time(),
+        );
         assert!(!report_data_matches(&rd, &transcript.unwrap()));
     }
 
@@ -2671,20 +2833,41 @@ mod tests {
     fn ta_cert_pem_is_the_same_chain_under_its_new_name() {
         let c = capture();
         let mut renamed = c.bundle.clone();
-        let chain = renamed.as_object_mut().unwrap().remove("cds_cert_pem").unwrap();
+        let chain = renamed
+            .as_object_mut()
+            .unwrap()
+            .remove("cds_cert_pem")
+            .unwrap();
         renamed["ta_cert_pem"] = chain;
         renamed["measured_policies"] = serde_json::json!(["sha256:00"]);
-        let (out, transcript, _) =
-            check_bindings(&parse(&renamed), &c.nonce, Some(&c.serving_leaf), capture_time());
+        let (out, transcript, _) = check_bindings(
+            &parse(&renamed),
+            &c.nonce,
+            Some(&c.serving_leaf),
+            capture_time(),
+        );
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         assert!(out.cert_fingerprints_match && out.leaf_signed_by_ca);
-        assert!(report_data_matches(&quote_report_data_hex(&c.bundle), &transcript.unwrap()));
+        assert!(report_data_matches(
+            &quote_report_data_hex(&c.bundle),
+            &transcript.unwrap()
+        ));
 
         let mut none = c.bundle.clone();
         none.as_object_mut().unwrap().remove("cds_cert_pem");
-        let (out, _, _) =
-            check_bindings(&parse(&none), &c.nonce, Some(&c.serving_leaf), capture_time());
-        assert!(out.errors.iter().any(|e| e.contains("contains no certificate")), "{:?}", out.errors);
+        let (out, _, _) = check_bindings(
+            &parse(&none),
+            &c.nonce,
+            Some(&c.serving_leaf),
+            capture_time(),
+        );
+        assert!(
+            out.errors
+                .iter()
+                .any(|e| e.contains("contains no certificate")),
+            "{:?}",
+            out.errors
+        );
     }
 
     #[test]
@@ -2710,7 +2893,8 @@ mod tests {
     #[test]
     fn missing_tls_leaf_or_unsupported_shape_is_reported_not_passed() {
         let c = capture();
-        let (out, transcript, _) = check_bindings(&parse(&c.bundle), &c.nonce, None, capture_time());
+        let (out, transcript, _) =
+            check_bindings(&parse(&c.bundle), &c.nonce, None, capture_time());
         assert!(transcript.is_none());
         assert!(out.errors.iter().any(|e| e.contains("TLS serving leaf")));
 
@@ -2721,11 +2905,20 @@ mod tests {
         ] {
             let mut bundle = c.bundle.clone();
             bundle[field] = value;
-            let (out, _, _) =
-                check_bindings(&parse(&bundle), &c.nonce, Some(&c.serving_leaf), capture_time());
+            let (out, _, _) = check_bindings(
+                &parse(&bundle),
+                &c.nonce,
+                Some(&c.serving_leaf),
+                capture_time(),
+            );
             assert!(!out.errors.is_empty(), "{field} change must be reported");
         }
-        let (out, _, _) = check_bindings(&parse(&c.bundle), &[0; 32], Some(&c.serving_leaf), capture_time());
+        let (out, _, _) = check_bindings(
+            &parse(&c.bundle),
+            &[0; 32],
+            Some(&c.serving_leaf),
+            capture_time(),
+        );
         assert!(!out.nonce_echo);
     }
 
@@ -2781,9 +2974,17 @@ mod tests {
         for value in stamp_values {
             leaf_params
                 .custom_extensions
-                .push(rcgen::CustomExtension::from_oid_content(OID_MATCHED_WORKLOAD, value));
+                .push(rcgen::CustomExtension::from_oid_content(
+                    OID_MATCHED_WORKLOAD,
+                    value,
+                ));
         }
-        let leaf = leaf_params.signed_by(&leaf_key, &rcgen::Issuer::from_ca_cert_der(ca.der(), &ca_key).unwrap()).unwrap();
+        let leaf = leaf_params
+            .signed_by(
+                &leaf_key,
+                &rcgen::Issuer::from_ca_cert_der(ca.der(), &ca_key).unwrap(),
+            )
+            .unwrap();
         let nonce = [9u8; 32];
         let bundle = serde_json::json!({
             "version": "c8s/attest-lb/v1",
@@ -2834,11 +3035,23 @@ mod tests {
             ("empty", Vec::new()),
             ("truncated", truncated),
             ("trailing byte", trailing),
-            ("unknown version 2", marshal_matched_workload(2, "api", "7", &digest)),
-            ("version zero", marshal_matched_workload(0, "api", "7", &digest)),
-            ("64-byte name", marshal_matched_workload(1, &long_name, "7", &digest)),
+            (
+                "unknown version 2",
+                marshal_matched_workload(2, "api", "7", &digest),
+            ),
+            (
+                "version zero",
+                marshal_matched_workload(0, "api", "7", &digest),
+            ),
+            (
+                "64-byte name",
+                marshal_matched_workload(1, &long_name, "7", &digest),
+            ),
             ("empty name", marshal_matched_workload(1, "", "7", &digest)),
-            ("name bad grammar", marshal_matched_workload(1, ".api", "7", &digest)),
+            (
+                "name bad grammar",
+                marshal_matched_workload(1, ".api", "7", &digest),
+            ),
             (
                 "leading-zero version",
                 marshal_matched_workload(1, "api", "07", &digest),
@@ -2859,7 +3072,10 @@ mod tests {
                 "unmarshal accepted a rejected boundary: {name}"
             );
         }
-        assert!(unmarshal_matched_workload(&marshal_matched_workload(1, &name_63, "7", &digest)).is_ok());
+        assert!(
+            unmarshal_matched_workload(&marshal_matched_workload(1, &name_63, "7", &digest))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -2894,25 +3110,19 @@ mod tests {
         assert!(out.matched_workload.is_none());
         assert!(out.matched_workload_error.is_some());
 
-        let (bundle, nonce) = stamped_leaf_bundle(vec![marshal_matched_workload(
-            2,
-            "api",
-            "7",
-            &[0x11u8; 32],
-        )]);
+        let (bundle, nonce) =
+            stamped_leaf_bundle(vec![marshal_matched_workload(2, "api", "7", &[0x11u8; 32])]);
         let (out, _, _) = check_bindings(&parse(&bundle), &nonce, None, capture_time());
         assert!(out.matched_workload.is_none());
-        assert!(
-            out.matched_workload_error
-                .as_deref()
-                .is_some_and(|e| e.contains("unsupported version 2"))
-        );
+        assert!(out
+            .matched_workload_error
+            .as_deref()
+            .is_some_and(|e| e.contains("unsupported version 2")));
     }
 
     #[tokio::test]
     async fn nonce_mismatch_is_a_replay_failure() {
-        let body =
-            br#"{"version":"c8s/attest-lb/v1","nonce":"wrong-challenge"}"#.to_vec();
+        let body = br#"{"version":"c8s/attest-lb/v1","nonce":"wrong-challenge"}"#.to_vec();
         let (origin, task) = serve_once(
             "GET /.well-known/c8s/attest-lb?nonce=",
             "200 OK",
@@ -2975,7 +3185,10 @@ mod release_pin_tests {
             .unwrap()
             .trim_start_matches("sha256:");
         let digest = hex::encode(Sha256::digest(ALLOWLIST));
-        assert_eq!(digest, "251eaf57d70dda5b2f6e292bf898cb339993a81a99381d195d45f580708da113");
+        assert_eq!(
+            digest,
+            "251eaf57d70dda5b2f6e292bf898cb339993a81a99381d195d45f580708da113"
+        );
         assert_eq!(digest, expected);
     }
 
@@ -3047,12 +3260,32 @@ mod release_pin_tests {
             .unwrap()
             .replace("\"gateway\"", "\"gateway-b\"");
         let aliases = ["gateway-b".to_string()];
-        assert!(!route_manifest_pinned(blue_green.as_bytes(), "api.confidential.ai", "gateway", &[]).unwrap());
-        assert!(route_manifest_pinned(blue_green.as_bytes(), "api.confidential.ai", "gateway", &aliases).unwrap());
+        assert!(!route_manifest_pinned(
+            blue_green.as_bytes(),
+            "api.confidential.ai",
+            "gateway",
+            &[]
+        )
+        .unwrap());
+        assert!(route_manifest_pinned(
+            blue_green.as_bytes(),
+            "api.confidential.ai",
+            "gateway",
+            &aliases
+        )
+        .unwrap());
         let other = blue_green.replace("gateway-b", "gateway-c");
-        assert!(!route_manifest_pinned(other.as_bytes(), "api.confidential.ai", "gateway", &aliases).unwrap());
+        assert!(!route_manifest_pinned(
+            other.as_bytes(),
+            "api.confidential.ai",
+            "gateway",
+            &aliases
+        )
+        .unwrap());
         let aliases = crate::policy::ConfidentialAiPolicy::default().route_workload_aliases;
-        assert!(["gateway-a", "gateway-b"].iter().all(|alias| aliases.contains(&alias.to_string())));
+        assert!(["gateway-a", "gateway-b"]
+            .iter()
+            .all(|alias| aliases.contains(&alias.to_string())));
 
         let mut edited: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
         edited["hosts"]["api.confidential.ai"]["routes"]
@@ -3124,10 +3357,18 @@ mod release_pin_tests {
     async fn routes_token_is_signed_by_the_rtmr3_bound_operator_key() {
         let (token, manifest) = routes_fixture();
         let signers = fixture_signers();
-        assert_eq!(signers.len(), 2, "an ECDSA signature has two candidate signers");
+        assert_eq!(
+            signers.len(),
+            2,
+            "an ECDSA signature has two candidate signers"
+        );
         let rtmr3 = live_rtmr3();
         let bound: Vec<_> = signers.iter().filter(|(_, seed)| *seed == rtmr3).collect();
-        assert_eq!(bound.len(), 1, "exactly one candidate is the launch-bound key");
+        assert_eq!(
+            bound.len(),
+            1,
+            "exactly one candidate is the launch-bound key"
+        );
         assert_eq!(
             verify_routes_token(&token, &manifest, &rtmr3),
             RoutesToken::OperatorBound {
@@ -3137,10 +3378,24 @@ mod release_pin_tests {
 
         let mut pins = C8sReleasePins::unevaluated("");
         let response: serde_json::Value = serde_json::from_str(ROUTES).unwrap();
-        note_routes_token(&mut pins, &response, &manifest, &receipt_with_rtmr3(&rtmr3), NO_ORIGIN, &TdxPolicy::default()).await;
+        note_routes_token(
+            &mut pins,
+            &response,
+            &manifest,
+            &receipt_with_rtmr3(&rtmr3),
+            NO_ORIGIN,
+            &TdxPolicy::default(),
+        )
+        .await;
         assert_eq!(pins.route_token_verified, Some(true));
-        assert_eq!(pins.route_token_key_binding, Some(OperatorKeyBinding::Rtmr3LaunchSeed));
-        assert_eq!(pins.route_token_operator_key_sha256.as_ref(), Some(&bound[0].0));
+        assert_eq!(
+            pins.route_token_key_binding,
+            Some(OperatorKeyBinding::Rtmr3LaunchSeed)
+        );
+        assert_eq!(
+            pins.route_token_operator_key_sha256.as_ref(),
+            Some(&bound[0].0)
+        );
         assert!(pins.route_token_error.is_none());
     }
 
@@ -3175,11 +3430,22 @@ mod release_pin_tests {
         let response: serde_json::Value = serde_json::from_str(ROUTES).unwrap();
         let mut pins = C8sReleasePins::unevaluated("");
         let receipt = receipt_with_rtmr3(&"00".repeat(48));
-        note_routes_token(&mut pins, &response, &manifest, &receipt, NO_ORIGIN, &TdxPolicy::default()).await;
+        note_routes_token(
+            &mut pins,
+            &response,
+            &manifest,
+            &receipt,
+            NO_ORIGIN,
+            &TdxPolicy::default(),
+        )
+        .await;
         assert_eq!(pins.route_token_verified, None);
         assert_eq!(pins.route_token_key_binding, None);
         let error = pins.route_token_error.unwrap();
-        assert!(error.contains("not the launch seed") && error.contains("Trust Authority"), "{error}");
+        assert!(
+            error.contains("not the launch seed") && error.contains("Trust Authority"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -3194,7 +3460,15 @@ mod release_pin_tests {
         ));
         let mut pins = C8sReleasePins::unevaluated("");
         let response: serde_json::Value = serde_json::from_str(ROUTES).unwrap();
-        note_routes_token(&mut pins, &response, &tampered, &receipt_with_rtmr3(&rtmr3), NO_ORIGIN, &TdxPolicy::default()).await;
+        note_routes_token(
+            &mut pins,
+            &response,
+            &tampered,
+            &receipt_with_rtmr3(&rtmr3),
+            NO_ORIGIN,
+            &TdxPolicy::default(),
+        )
+        .await;
         assert_eq!(pins.route_token_verified, Some(false));
 
         let parts: Vec<&str> = token.split('.').collect();
@@ -3225,15 +3499,33 @@ mod release_pin_tests {
         let (_, manifest) = routes_fixture();
         let response: serde_json::Value = serde_json::from_str(ROUTES).unwrap();
         let mut receipt = receipt_with_rtmr3(&live_rtmr3());
-        receipt.errors.push("TDX quote verification failed: policy".to_string());
+        receipt
+            .errors
+            .push("TDX quote verification failed: policy".to_string());
         let mut pins = C8sReleasePins::unevaluated("");
-        note_routes_token(&mut pins, &response, &manifest, &receipt, NO_ORIGIN, &TdxPolicy::default()).await;
+        note_routes_token(
+            &mut pins,
+            &response,
+            &manifest,
+            &receipt,
+            NO_ORIGIN,
+            &TdxPolicy::default(),
+        )
+        .await;
         assert_eq!(pins.route_token_verified, None);
         assert!(pins.route_token_operator_key_sha256.is_none() && pins.route_token_error.is_some());
 
         let mut pins = C8sReleasePins::unevaluated("");
         let tokenless = serde_json::json!({ "manifest": response["manifest"] });
-        note_routes_token(&mut pins, &tokenless, &manifest, &receipt_with_rtmr3(&live_rtmr3()), NO_ORIGIN, &TdxPolicy::default()).await;
+        note_routes_token(
+            &mut pins,
+            &tokenless,
+            &manifest,
+            &receipt_with_rtmr3(&live_rtmr3()),
+            NO_ORIGIN,
+            &TdxPolicy::default(),
+        )
+        .await;
         assert_eq!(pins.route_token_verified, None);
         assert!(pins.route_token_error.is_some());
     }
@@ -3346,12 +3638,18 @@ mod release_pin_tests {
             allowlist_digest: Sha256::digest(ALLOWLIST).into(),
         };
         let live = live_allowlist_from("200 OK", Some("application/json"), ALLOWLIST).await;
-        assert_eq!(stamp_matches_live(&stamp, live.sha256.as_deref()), Some(true));
+        assert_eq!(
+            stamp_matches_live(&stamp, live.sha256.as_deref()),
+            Some(true)
+        );
 
         let mut other = ALLOWLIST.to_vec();
         other[0] = if other[0] == b' ' { b'\t' } else { b' ' };
         let live = live_allowlist_from("200 OK", Some("application/json"), &other).await;
-        assert_eq!(stamp_matches_live(&stamp, live.sha256.as_deref()), Some(false));
+        assert_eq!(
+            stamp_matches_live(&stamp, live.sha256.as_deref()),
+            Some(false)
+        );
         assert_eq!(stamp_matches_live(&stamp, None), None);
     }
 }
@@ -3440,7 +3738,10 @@ mod release_search_tests {
     impl StubReleases {
         fn new(releases: &[(&'static str, Release)], listed: &[&'static str]) -> Self {
             Self {
-                releases: releases.iter().map(|(tag, release)| (*tag, *release)).collect(),
+                releases: releases
+                    .iter()
+                    .map(|(tag, release)| (*tag, *release))
+                    .collect(),
                 listed: listed.to_vec(),
                 list_unavailable: false,
                 unreachable: Vec::new(),
@@ -3474,7 +3775,9 @@ mod release_search_tests {
             self.fetched.borrow_mut().push(format!("{tag}/{asset}"));
             let fails_once = self.fail_once.borrow().contains(&tag);
             if fails_once {
-                self.fail_once.borrow_mut().retain(|failing| *failing != tag);
+                self.fail_once
+                    .borrow_mut()
+                    .retain(|failing| *failing != tag);
             }
             if self.unreachable.contains(&tag)
                 || fails_once
@@ -3528,15 +3831,22 @@ mod release_search_tests {
             _sigstore: &[u8],
             _identity: &str,
         ) -> Result<std::result::Result<(), String>, VerifyError> {
-            let tag = serde_json::from_slice::<serde_json::Value>(bundle).unwrap()["release"]["name"]
+            let tag = serde_json::from_slice::<serde_json::Value>(bundle).unwrap()["release"]
+                ["name"]
                 .as_str()
                 .unwrap()
                 .to_string();
-            Ok(if self.releases.get(tag.as_str()).map_or(true, |release| release.signed) {
-                Ok(())
-            } else {
-                Err("stub: rejected".to_string())
-            })
+            Ok(
+                if self
+                    .releases
+                    .get(tag.as_str())
+                    .is_none_or(|release| release.signed)
+                {
+                    Ok(())
+                } else {
+                    Err("stub: rejected".to_string())
+                },
+            )
         }
     }
 
@@ -3561,7 +3871,9 @@ mod release_search_tests {
             bytes,
             gateway_workloads: &gateways,
         });
-        conclude_search(search_releases(stub, Some(&tdx), live, remembered.map(str::to_string)).await)
+        conclude_search(
+            search_releases(stub, Some(&tdx), live, remembered.map(str::to_string)).await,
+        )
     }
 
     fn outcomes(pins: &C8sReleasePins) -> Vec<(&str, ReleaseMatch)> {
@@ -3605,7 +3917,10 @@ mod release_search_tests {
         assert_eq!(pins.release_tag, "v1.1.0");
         assert_eq!(
             outcomes(&pins),
-            [("v1.2.0", ReleaseMatch::AllowlistDiffers), ("v1.1.0", ReleaseMatch::Matched)]
+            [
+                ("v1.2.0", ReleaseMatch::AllowlistDiffers),
+                ("v1.1.0", ReleaseMatch::Matched)
+            ]
         );
     }
 
@@ -3623,7 +3938,10 @@ mod release_search_tests {
         assert_eq!(pins.release_tag, "v1.2.0");
         assert_eq!(
             outcomes(&pins),
-            [("v1.1.0", ReleaseMatch::AllowlistDiffers), ("v1.2.0", ReleaseMatch::Matched)]
+            [
+                ("v1.1.0", ReleaseMatch::AllowlistDiffers),
+                ("v1.2.0", ReleaseMatch::Matched)
+            ]
         );
     }
 
@@ -3656,7 +3974,10 @@ mod release_search_tests {
         assert_eq!(pins.release_tag, "v1.1.0");
         assert_eq!(
             stub.fetched("release-bundle.sigstore.json"),
-            ["v1.3.0/release-bundle.sigstore.json", "v1.1.0/release-bundle.sigstore.json"]
+            [
+                "v1.3.0/release-bundle.sigstore.json",
+                "v1.1.0/release-bundle.sigstore.json"
+            ]
         );
     }
 
@@ -3667,10 +3988,16 @@ mod release_search_tests {
             &["v1.1.0"],
         );
         let pins = search(&stub, IMAGE, Some(ALLOWLIST_B), None).await;
-        assert!(pins.node_image_pinned(), "the node image is that signed release");
+        assert!(
+            pins.node_image_pinned(),
+            "the node image is that signed release"
+        );
         assert!(pins.live_allowlist_mismatch());
         assert!(!pins.release_search_inconclusive());
-        assert_eq!(outcomes(&pins), [("v1.1.0", ReleaseMatch::AllowlistDiffers)]);
+        assert_eq!(
+            outcomes(&pins),
+            [("v1.1.0", ReleaseMatch::AllowlistDiffers)]
+        );
     }
 
     #[tokio::test]
@@ -3688,7 +4015,10 @@ mod release_search_tests {
         assert_eq!(pins.sigstore_verified, Some(true));
         assert_eq!(
             outcomes(&pins),
-            [("v1.2.0", ReleaseMatch::ImageDiffers), ("v1.1.0", ReleaseMatch::ImageDiffers)]
+            [
+                ("v1.2.0", ReleaseMatch::ImageDiffers),
+                ("v1.1.0", ReleaseMatch::ImageDiffers)
+            ]
         );
     }
 
@@ -3714,7 +4044,10 @@ mod release_search_tests {
         );
         stub.unreachable = vec!["v1.1.0"];
         let pins = search(&stub, IMAGE, Some(ALLOWLIST_B), None).await;
-        assert!(pins.node_image_pinned(), "the node image is provably v1.2.0");
+        assert!(
+            pins.node_image_pinned(),
+            "the node image is provably v1.2.0"
+        );
         assert!(pins.release_search_inconclusive());
         assert!(!pins.live_allowlist_mismatch());
     }
@@ -3730,7 +4063,10 @@ mod release_search_tests {
         );
         stub.unreachable = vec!["v1.1.0"];
         let pins = search(&stub, IMAGE, Some(ALLOWLIST_B), None).await;
-        assert_eq!(outcomes(&pins), [("v1.2.0", ReleaseMatch::AllowlistDiffers)]);
+        assert_eq!(
+            outcomes(&pins),
+            [("v1.2.0", ReleaseMatch::AllowlistDiffers)]
+        );
         assert!(!pins.live_allowlist_mismatch() && pins.release_search_inconclusive());
     }
 
@@ -3835,7 +4171,10 @@ mod release_search_tests {
         let pins = search(&stub, IMAGE, Some(ALLOWLIST_A), None).await;
         assert!(pins.node_image_pinned());
         assert_eq!(pins.release_tag, "v1.1.0");
-        assert_eq!(outcomes(&pins)[0], ("v1.2.0", ReleaseMatch::SignatureRejected));
+        assert_eq!(
+            outcomes(&pins)[0],
+            ("v1.2.0", ReleaseMatch::SignatureRejected)
+        );
     }
 
     #[tokio::test]
@@ -3847,7 +4186,10 @@ mod release_search_tests {
         stub.releases.get_mut("v1.1.0").unwrap().tampered_allowlist = true;
         let pins = search(&stub, IMAGE, Some(ALLOWLIST_A), None).await;
         assert!(!pins.node_image_pinned() && pins.node_image_mismatch());
-        assert_eq!(outcomes(&pins), [("v1.1.0", ReleaseMatch::AllowlistAssetUnverified)]);
+        assert_eq!(
+            outcomes(&pins),
+            [("v1.1.0", ReleaseMatch::AllowlistAssetUnverified)]
+        );
     }
 
     #[tokio::test]
@@ -3865,7 +4207,10 @@ mod release_search_tests {
         assert_eq!(pins.release_tag, "v1.1.0");
         assert_eq!(
             outcomes(&pins),
-            [("v1.2.0", ReleaseMatch::Unusable), ("v1.1.0", ReleaseMatch::Matched)]
+            [
+                ("v1.2.0", ReleaseMatch::Unusable),
+                ("v1.1.0", ReleaseMatch::Matched)
+            ]
         );
     }
 
@@ -3876,7 +4221,10 @@ mod release_search_tests {
         assert!(pins.node_image_pinned());
         assert_eq!(pins.live_allowlist_matches_release, None);
         assert_eq!(pins.live_allowlist_names_release, None);
-        assert_eq!(outcomes(&pins), [("v0.19.0", ReleaseMatch::AllowlistNotCompared)]);
+        assert_eq!(
+            outcomes(&pins),
+            [("v0.19.0", ReleaseMatch::AllowlistNotCompared)]
+        );
         assert!(pins
             .live_allowlist_compare_error
             .as_deref()
@@ -3946,7 +4294,10 @@ mod release_search_tests {
         assert_eq!(pins.release_tag, "v1.1.0");
         assert_eq!(
             outcomes(&pins),
-            [("v1.2.0", ReleaseMatch::ImageDiffers), ("v1.1.0", ReleaseMatch::Matched)]
+            [
+                ("v1.2.0", ReleaseMatch::ImageDiffers),
+                ("v1.1.0", ReleaseMatch::Matched)
+            ]
         );
     }
 
@@ -3995,7 +4346,11 @@ mod release_search_tests {
         assert_eq!(pins.release_tag, "v1.0.0");
         assert!(!pins.release_search_inconclusive());
         assert_eq!(
-            stub.fetched.borrow().iter().filter(|f| f.starts_with("v1.0.0/")).count(),
+            stub.fetched
+                .borrow()
+                .iter()
+                .filter(|f| f.starts_with("v1.0.0/"))
+                .count(),
             4
         );
     }
@@ -4036,10 +4391,7 @@ mod release_search_tests {
         let mut wrong = Release::signed(IMAGE, None);
         wrong.names = Some("v1.9.9");
         let stub = StubReleases::new(
-            &[
-                ("v1.2.0", wrong),
-                ("v1.1.0", Release::signed(IMAGE, None)),
-            ],
+            &[("v1.2.0", wrong), ("v1.1.0", Release::signed(IMAGE, None))],
             &["v1.2.0", "v1.1.0"],
         );
         let pins = search(&stub, IMAGE, Some(ALLOWLIST_A), None).await;
@@ -4105,7 +4457,10 @@ mod release_search_tests {
         assert_eq!(pins.sigstore_verified, Some(true));
         assert_eq!(
             stub.fetched("release-bundle.sigstore.json"),
-            ["v1.0.0/release-bundle.sigstore.json", "v1.2.0/release-bundle.sigstore.json"]
+            [
+                "v1.0.0/release-bundle.sigstore.json",
+                "v1.2.0/release-bundle.sigstore.json"
+            ]
         );
     }
 
@@ -4163,7 +4518,11 @@ mod release_search_tests {
         assert_eq!(remembered_release().as_deref(), Some("v0.16.9"));
 
         std::fs::write(&path, br#"{"version":1,"tag":"v0.16.9-staging"}"#).unwrap();
-        assert_eq!(remembered_release(), None, "only a production tag is a hint");
+        assert_eq!(
+            remembered_release(),
+            None,
+            "only a production tag is a hint"
+        );
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(remembered_release(), None, "a malformed file is ignored");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -4254,7 +4613,11 @@ mod release_v2_tests {
                     _ => return not_found(),
                 }
             };
-            Ok((reqwest::StatusCode::OK, reqwest::header::HeaderMap::new(), body))
+            Ok((
+                reqwest::StatusCode::OK,
+                reqwest::header::HeaderMap::new(),
+                body,
+            ))
         }
 
         async fn listed_releases(&self) -> Result<Vec<String>, VerifyError> {
@@ -4310,7 +4673,13 @@ mod release_v2_tests {
             gateway_workloads: &gateways,
         };
         conclude_search(
-            search_releases(fixtures, Some(&tdx), Some(live), remembered.map(str::to_string)).await,
+            search_releases(
+                fixtures,
+                Some(&tdx),
+                Some(live),
+                remembered.map(str::to_string),
+            )
+            .await,
         )
     }
 
@@ -4325,10 +4694,16 @@ mod release_v2_tests {
     fn fixtures_are_the_stored_evidence_of_15_dec() {
         assert_eq!(hex::encode(Sha256::digest(BUNDLE)), BUNDLE_SHA256);
         assert_eq!(hex::encode(Sha256::digest(LIVE)), LIVE_SHA256);
-        assert_eq!(hex::encode(Sha256::digest(COMPONENT_SET)), COMPONENT_SET_SHA256);
+        assert_eq!(
+            hex::encode(Sha256::digest(COMPONENT_SET)),
+            COMPONENT_SET_SHA256
+        );
         let bundle = bundle_json();
         assert_eq!(bundle["schema"], RELEASE_BUNDLE_SCHEMA_V2);
-        assert!(bundle.get("allowlist").is_none(), "v2 bundles ship no allowlist.json");
+        assert!(
+            bundle.get("allowlist").is_none(),
+            "v2 bundles ship no allowlist.json"
+        );
         let set = component_set_pin(&bundle).expect("the bundle pins a component set");
         assert_eq!(set.sha256, COMPONENT_SET_SHA256);
         assert_eq!(
@@ -4349,12 +4724,21 @@ mod release_v2_tests {
         assert!(pins.node_image_pinned() && !pins.live_allowlist_mismatch());
         assert!(!pins.release_search_inconclusive());
         assert_eq!(pins.live_allowlist_matches_release, Some(true));
-        assert_eq!(pins.live_allowlist_method, Some(LiveAllowlistMethod::ReleaseBundleChecks));
+        assert_eq!(
+            pins.live_allowlist_method,
+            Some(LiveAllowlistMethod::ReleaseBundleChecks)
+        );
         assert_eq!(pins.live_allowlist_names_release, Some(true));
         assert_eq!(pins.live_allowlist_release.as_deref(), Some("v0.23.7"));
-        assert_eq!(pins.live_allowlist_release_bundle_sha256.as_deref(), Some(BUNDLE_SHA256));
+        assert_eq!(
+            pins.live_allowlist_release_bundle_sha256.as_deref(),
+            Some(BUNDLE_SHA256)
+        );
         assert_eq!(pins.c8s_release.as_deref(), Some("v0.137.4"));
-        assert_eq!(pins.release_component_set_sha256.as_deref(), Some(COMPONENT_SET_SHA256));
+        assert_eq!(
+            pins.release_component_set_sha256.as_deref(),
+            Some(COMPONENT_SET_SHA256)
+        );
         assert_eq!(pins.release_component_set_sha256_match, Some(true));
         assert!(pins.live_allowlist_differences.is_empty());
         assert_eq!(pins.live_allowlist_compare_error, None);
@@ -4364,7 +4748,10 @@ mod release_v2_tests {
             .iter()
             .find(|note| note.starts_with("Allowlist: "))
             .expect("a passing comparison is noted");
-        assert!(note.contains("v0.23.7") && note.contains("8 distinct digests"), "{note}");
+        assert!(
+            note.contains("v0.23.7") && note.contains("8 distinct digests"),
+            "{note}"
+        );
         assert!(note.contains("does not review"), "{note}");
         assert_eq!(fixtures.fetches("component-set-tdx.json"), 1);
     }
@@ -4379,10 +4766,15 @@ mod release_v2_tests {
         assert_eq!(pins.live_allowlist_matches_release, Some(false));
         assert!(pins.live_allowlist_mismatch() && pins.node_image_pinned());
         assert!(!pins.release_search_inconclusive());
-        assert_eq!(outcomes(&pins), [("v0.23.7", ReleaseMatch::AllowlistDiffers)]);
+        assert_eq!(
+            outcomes(&pins),
+            [("v0.23.7", ReleaseMatch::AllowlistDiffers)]
+        );
         assert_eq!(
             pins.live_allowlist_differences,
-            [format!("its workload gateway runs image {zero}, which the bundle does not name")]
+            [format!(
+                "its workload gateway runs image {zero}, which the bundle does not name"
+            )]
         );
     }
 
@@ -4428,7 +4820,8 @@ mod release_v2_tests {
     async fn a_bundle_no_examined_release_has_is_not_compared() {
         let other = "ab".repeat(32);
         let live = edited(|live| {
-            gateway_env(live)["CI_FRAMEWORK_RELEASE_BUNDLE_SHA256"] = format!("sha256:{other}").into();
+            gateway_env(live)["CI_FRAMEWORK_RELEASE_BUNDLE_SHA256"] =
+                format!("sha256:{other}").into();
         });
         let fixtures = Fixtures::production();
         let pins = run(&fixtures, &live, None).await;
@@ -4436,9 +4829,15 @@ mod release_v2_tests {
         assert_eq!(pins.live_allowlist_matches_release, None);
         assert_eq!(pins.live_allowlist_names_release, Some(false));
         assert!(!pins.live_allowlist_mismatch() && !pins.release_search_inconclusive());
-        assert_eq!(outcomes(&pins), [("v0.23.7", ReleaseMatch::AllowlistNamesOtherRelease)]);
+        assert_eq!(
+            outcomes(&pins),
+            [("v0.23.7", ReleaseMatch::AllowlistNamesOtherRelease)]
+        );
         let reason = pins.live_allowlist_compare_error.as_deref().unwrap();
-        assert!(reason.contains(&other) && reason.contains("none of the 1 releases it examined"), "{reason}");
+        assert!(
+            reason.contains(&other) && reason.contains("none of the 1 releases it examined"),
+            "{reason}"
+        );
         assert_eq!(fixtures.fetches("component-set-tdx.json"), 0);
     }
 
@@ -4451,11 +4850,15 @@ mod release_v2_tests {
         assert_eq!(pins.live_allowlist_matches_release, None);
         assert_eq!(pins.release_component_set_sha256_match, None);
         assert!(!pins.live_allowlist_mismatch() && !pins.release_search_inconclusive());
-        assert_eq!(outcomes(&pins), [("v0.23.7", ReleaseMatch::AllowlistNotCompared)]);
+        assert_eq!(
+            outcomes(&pins),
+            [("v0.23.7", ReleaseMatch::AllowlistNotCompared)]
+        );
         assert!(pins
             .live_allowlist_compare_error
             .as_deref()
-            .is_some_and(|reason| reason.starts_with("it could not fetch the C8s v0.137.4 component-set-tdx.json")));
+            .is_some_and(|reason| reason
+                .starts_with("it could not fetch the C8s v0.137.4 component-set-tdx.json")));
     }
 
     #[tokio::test]
@@ -4496,17 +4899,25 @@ mod release_v2_tests {
                 ("v0.23.7", ReleaseMatch::Matched)
             ]
         );
-        assert_eq!(fixtures.fetches("/v0.23.6/"), 0, "the search ends at the named release");
+        assert_eq!(
+            fixtures.fetches("/v0.23.6/"),
+            0,
+            "the search ends at the named release"
+        );
 
         let fixtures = releases();
         let pins = run(&fixtures, LIVE, Some("v0.23.6")).await;
         assert_eq!(pins.release_tag, "v0.23.7");
-        assert_eq!(outcomes(&pins)[0], ("v0.23.6", ReleaseMatch::AllowlistNamesOtherRelease));
+        assert_eq!(
+            outcomes(&pins)[0],
+            ("v0.23.6", ReleaseMatch::AllowlistNamesOtherRelease)
+        );
 
         let v0_23_6 = hex::encode(Sha256::digest(sibling("v0.23.6")));
         let live = edited(|live| {
             gateway_env(live)["CI_FRAMEWORK_RELEASE"] = "v0.23.6".into();
-            gateway_env(live)["CI_FRAMEWORK_RELEASE_BUNDLE_SHA256"] = format!("sha256:{v0_23_6}").into();
+            gateway_env(live)["CI_FRAMEWORK_RELEASE_BUNDLE_SHA256"] =
+                format!("sha256:{v0_23_6}").into();
         });
         let pins = run(&releases(), &live, None).await;
         assert_eq!(pins.release_tag, "v0.23.6");
@@ -4562,8 +4973,15 @@ mod release_v2_tests {
             let pins = run(&Fixtures::production(), &live, None).await;
             assert_eq!(pins.live_allowlist_matches_release, None, "{expected}");
             assert!(!pins.live_allowlist_mismatch(), "{expected}");
-            assert_eq!(outcomes(&pins)[0].1, ReleaseMatch::AllowlistNotCompared, "{expected}");
-            let reason = pins.live_allowlist_compare_error.as_deref().unwrap_or_default();
+            assert_eq!(
+                outcomes(&pins)[0].1,
+                ReleaseMatch::AllowlistNotCompared,
+                "{expected}"
+            );
+            let reason = pins
+                .live_allowlist_compare_error
+                .as_deref()
+                .unwrap_or_default();
             assert!(reason.contains(expected), "{reason}");
         }
     }

@@ -3,14 +3,14 @@
 
 use crate::snp::{
     ensure_vcek_validity, hex, le_u32, tcb_at_least, validate_report_version,
-    verify_amd_bulletin_tcb, verify_amd_vcek_extensions, verify_genoa_certificate_chain,
-    verify_report_reserved_fields, verify_report_signature, CHIP_ID, GENOA_ARK_DER_B64,
-    GENOA_ASK_DER_B64, MEASUREMENT, REPORTED_TCB, REPORT_DATA, REPORT_BYTES,
+    verify_amd_vcek_extensions, verify_genoa_certificate_chain, verify_report_reserved_fields,
+    verify_report_signature, CHIP_ID, GENOA_ARK_DER_B64, GENOA_ASK_DER_B64, MEASUREMENT,
+    REPORTED_TCB, REPORT_BYTES, REPORT_DATA,
 };
 pub type Result<T> = std::result::Result<T, crate::Error>;
+use crate::snp_launch_digest;
 use base64::Engine;
 use serde::Deserialize;
-use crate::snp_launch_digest;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use x509_cert::der::{Decode, Encode};
@@ -1415,7 +1415,7 @@ pub struct SecretAuthenticateInput<'a> {
     pub now_epoch_ms: u64,
 }
 
-/// A failed check is `false` here, not an `Err`: the caller must test every field.
+/// Every field is true on `Ok`. A failed check is an `Err`, never a skippable `false`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SecretBindingFacts {
     pub mesh_cert_chain_verified: bool,
@@ -1559,6 +1559,27 @@ pub fn authenticate_secret_response(
             verify_p256_signature(public_key, &transcript, &evidence.signature)
         });
 
+    if !mesh_cert_chain_verified {
+        return Err(crate::Error::InvalidCertificate(
+            "Privatemode mesh certificate is not issued by the attested mesh CA".into(),
+        ));
+    }
+    if !mesh_cert_validity_ok {
+        return Err(crate::Error::InvalidCertificate(
+            "Privatemode mesh certificate is outside its validity window".into(),
+        ));
+    }
+    if !mesh_cert_san_authorized {
+        return Err(invalid(
+            "Privatemode mesh certificate SAN is not authorized by the attested manifest",
+        ));
+    }
+    if !handshake_signature_verified {
+        return Err(invalid(
+            "Privatemode secret-service handshake signature is invalid",
+        ));
+    }
+
     Ok(SecretBindingFacts {
         mesh_cert_chain_verified,
         mesh_cert_validity_ok,
@@ -1650,21 +1671,12 @@ mod tests {
         .unwrap()
     }
 
-    fn assert_revocation_decision(
-        root: &str,
-        leaf: &str,
-        crl: &str,
-        expect_revoked: bool,
-    ) {
+    fn assert_revocation_decision(root: &str, leaf: &str, crl: &str, expect_revoked: bool) {
         let root = fixture(root);
         let leaf = fixture(leaf);
         let chain = [root.as_slice(), leaf.as_slice()];
-        let result = ensure_embedded_crls_do_not_revoke_chain(
-            &[fixture(crl)],
-            &root,
-            &chain,
-            NOW_MS,
-        );
+        let result =
+            ensure_embedded_crls_do_not_revoke_chain(&[fixture(crl)], &root, &chain, NOW_MS);
         if expect_revoked {
             assert!(
                 matches!(result, Err(crate::Error::CertificateRevoked(_))),

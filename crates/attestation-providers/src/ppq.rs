@@ -110,7 +110,14 @@ pub async fn verify_model(
     verify_with_one_refresh(
         || fetch_ppq_bundle(&client, &source_url),
         |bundle| {
-            verify_ppq_bundle(&client, bundle, model, &source_url, policy, gh_token.as_deref())
+            verify_ppq_bundle(
+                &client,
+                bundle,
+                model,
+                &source_url,
+                policy,
+                gh_token.as_deref(),
+            )
         },
     )
     .await
@@ -138,7 +145,10 @@ where
             _ => result,
         }),
         Err(e) => {
-            log::warn!("[ppq] attestation re-fetch after router key mismatch failed: {}", e);
+            log::warn!(
+                "[ppq] attestation re-fetch after router key mismatch failed: {}",
+                e
+            );
             Ok(result)
         }
     }
@@ -201,16 +211,15 @@ async fn verify_ppq_bundle(
         .map_err(|e| VerifyError::Decode {
             reason: format!("Invalid PPQ VCEK base64: {}", e),
         })?;
-    let snp =
-        crate::snp::verify_snp_report(
-            &report_blob,
-            Some(&vcek_der),
-            &bundle.domain,
-            &policy.snp,
-            None,
-            crate::snp::PlatformEndorsement::NotApplicable,
-        )
-        .await?;
+    let snp = crate::snp::verify_snp_report(
+        &report_blob,
+        Some(&vcek_der),
+        &bundle.domain,
+        &policy.snp,
+        None,
+        crate::snp::PlatformEndorsement::NotApplicable,
+    )
+    .await?;
     let hpke_public_key = hpke_key_from_report_data(&snp.report_data);
 
     let cert_result = verify_enclave_certificate(
@@ -228,11 +237,9 @@ async fn verify_ppq_bundle(
         &cert_result.spki_sha256,
         &snp.report_data,
     );
-    let router_key_mismatch =
-        cert_chain_trusted == Some(false) || router_tls_live == Some(false);
+    let router_key_mismatch = cert_chain_trusted == Some(false) || router_tls_live == Some(false);
 
-    let code =
-        verify_code_measurement(client, &bundle, &snp.measurement, gh_token).await?;
+    let code = verify_code_measurement(client, &bundle, &snp.measurement, gh_token).await?;
     let router_config_images = code.config_images.clone();
 
     let router_bundle_verified =
@@ -250,7 +257,9 @@ async fn verify_ppq_bundle(
             .await
             {
                 Ok(mut admission) => {
-                    admission.confirm_replica_listing(Some(&snp.report_data)).await;
+                    admission
+                        .confirm_replica_listing(Some(&snp.report_data))
+                        .await;
                     admission
                 }
                 Err(e) => {
@@ -259,14 +268,12 @@ async fn verify_ppq_bundle(
                         model,
                         e
                     );
-                    crate::tinfoil::RouterAdmission::failed(format!(
-                        "admission_check_error: {e}"
-                    ))
+                    crate::tinfoil::RouterAdmission::failed(format!("admission_check_error: {e}"))
                 }
             },
-            Err(reason) => crate::tinfoil::RouterAdmission::failed(format!(
-                "upstream_model_unknown: {reason}"
-            )),
+            Err(reason) => {
+                crate::tinfoil::RouterAdmission::failed(format!("upstream_model_unknown: {reason}"))
+            }
         }),
         None => None,
     };
@@ -343,14 +350,18 @@ fn upstream_from_catalog<'a>(
 ) -> Result<(&'a serde_json::Value, String), String> {
     let well_formed = |name: &str| {
         !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
     };
     if !model.strip_prefix("private/").is_some_and(well_formed) {
         return Err(format!("{model} is not a private-mode model id"));
     }
     let mut found: Option<(&serde_json::Value, &str)> = None;
     for entry in catalog["data"].as_array().into_iter().flatten() {
-        let chat = entry.get("type").is_none_or(|kind| kind.as_str() == Some("chat"));
+        let chat = entry
+            .get("type")
+            .is_none_or(|kind| kind.as_str() == Some("chat"));
         if entry["id"].as_str() != Some(model) || !chat {
             continue;
         }
@@ -359,39 +370,48 @@ fn upstream_from_catalog<'a>(
             .filter(|name| well_formed(name))
             .unwrap_or_else(|| crate::tinfoil::router_admission_model_name(model));
         if found.is_some_and(|(_, first)| first != upstream) {
-            return Err(format!("PPQ's model catalog lists {model} for two different models"));
+            return Err(format!(
+                "PPQ's model catalog lists {model} for two different models"
+            ));
         }
         found = Some((entry, upstream));
     }
-    let (entry, upstream) =
-        found.ok_or_else(|| format!("PPQ's model catalog does not list {model} for private chat"))?;
+    let (entry, upstream) = found
+        .ok_or_else(|| format!("PPQ's model catalog does not list {model} for private chat"))?;
     Ok((entry, upstream.to_string()))
 }
 
 async fn router_tls_capture(domain: &str) -> Option<crate::tls::TlsLeafCapture> {
     if !PPQ_ROUTER_TLS_HOSTS.contains(&domain) {
-        log::warn!("[ppq] attestation domain {:?} is not an allowlisted router host", domain);
+        log::warn!(
+            "[ppq] attestation domain {:?} is not an allowlisted router host",
+            domain
+        );
         return None;
     }
-    if let Ok(cached) = ROUTER_TLS_CAPTURES
-        .try_with(|captures| captures.borrow().get(domain).cloned())
+    if let Ok(Some(capture)) =
+        ROUTER_TLS_CAPTURES.try_with(|captures| captures.borrow().get(domain).cloned())
     {
-        if let Some(capture) = cached {
-            if let Some(leaf) = capture.as_ref() {
-                record_router_leaf_provenance(leaf);
-            }
-            return capture;
+        if let Some(leaf) = capture.as_ref() {
+            record_router_leaf_provenance(leaf);
         }
+        return capture;
     }
     let capture = match crate::tls::fetch_tls_leaf_capture(domain, "enclave").await {
         Ok(capture) => Some(capture),
         Err(e) => {
-            log::warn!("[ppq] router TLS leaf capture for {} failed: {:?}", domain, e);
+            log::warn!(
+                "[ppq] router TLS leaf capture for {} failed: {:?}",
+                domain,
+                e
+            );
             None
         }
     };
     let _ = ROUTER_TLS_CAPTURES.try_with(|captures| {
-        captures.borrow_mut().insert(domain.to_string(), capture.clone())
+        captures
+            .borrow_mut()
+            .insert(domain.to_string(), capture.clone())
     });
     capture
 }
@@ -407,7 +427,10 @@ fn record_router_leaf_provenance(capture: &crate::tls::TlsLeafCapture) {
             ("host".to_string(), capture.endpoint.host.clone()),
             ("sni".to_string(), capture.endpoint.sni.clone()),
             ("port".to_string(), capture.endpoint.port.to_string()),
-            ("route_scope".to_string(), capture.endpoint.route_scope.clone()),
+            (
+                "route_scope".to_string(),
+                capture.endpoint.route_scope.clone(),
+            ),
             ("captured_at".to_string(), capture.captured_at.clone()),
         ]),
     );
@@ -422,9 +445,7 @@ fn router_key_appraisal(
         return (None, None);
     };
     let leaf_spki = crate::tls::certificate_public_key_fp(&capture.leaf_der).ok();
-    let cert_chain_trusted = leaf_spki
-        .as_ref()
-        .map(|fp| fp == enclave_spki_sha256);
+    let cert_chain_trusted = leaf_spki.as_ref().map(|fp| fp == enclave_spki_sha256);
     let router_tls_live = leaf_spki
         .zip(report_data.get(..64))
         .map(|(fp, attested)| fp == attested);
@@ -787,11 +808,20 @@ mod tests {
             {"id": "private/twice", "type": "chat", "upstream_model": "a"},
             {"id": "private/twice", "upstream_model": "b"},
         ]});
-        let upstream = |model: &str| super::upstream_from_catalog(&catalog, model).map(|(_, name)| name);
-        assert_eq!(upstream("private/deepseek-v4-1-flash").unwrap(), "deepseek-v4-1-flash-1214");
+        let upstream =
+            |model: &str| super::upstream_from_catalog(&catalog, model).map(|(_, name)| name);
+        assert_eq!(
+            upstream("private/deepseek-v4-1-flash").unwrap(),
+            "deepseek-v4-1-flash-1214"
+        );
         assert_eq!(upstream("private/gemma4-31b").unwrap(), "gemma4-31b");
         assert_eq!(upstream("private/odd").unwrap(), "odd");
-        for unusable in ["private/unlisted", "private/voice", "private/twice", "deepseek-v4-1-flash"] {
+        for unusable in [
+            "private/unlisted",
+            "private/voice",
+            "private/twice",
+            "deepseek-v4-1-flash",
+        ] {
             assert!(upstream(unusable).is_err(), "{unusable}");
         }
     }
@@ -805,10 +835,16 @@ mod tests {
         let task = std::thread::spawn(move || {
             for _ in 0..100 {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                        .unwrap();
                     let mut request = [0; 8192];
                     let _ = stream.read(&mut request);
-                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    )
+                    .unwrap();
                     return true;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -822,8 +858,14 @@ mod tests {
         )
         .await;
         let contacted_unapproved_host = task.join().unwrap();
-        assert!(result.is_err(), "public release downloads must reject HTTP/unapproved origins");
-        assert!(!contacted_unapproved_host, "must reject before any request or token can escape");
+        assert!(
+            result.is_err(),
+            "public release downloads must reject HTTP/unapproved origins"
+        );
+        assert!(
+            !contacted_unapproved_host,
+            "must reject before any request or token can escape"
+        );
     }
 
     #[test]
@@ -848,8 +890,7 @@ mod tests {
         assert_eq!(String::from_utf8(decoded).unwrap(), "abcdefghij");
     }
 
-    const FIXTURE_BUNDLE: &str =
-        include_str!("../tests/fixtures/ppq/attestation-2026-11-26.json");
+    const FIXTURE_BUNDLE: &str = include_str!("../tests/fixtures/ppq/attestation-2026-11-26.json");
     const FIXTURE_LEAF: &[u8] = include_bytes!("../tests/fixtures/ppq/router-leaf.der");
 
     fn fixture_bundle() -> super::PpqBundle {
@@ -886,7 +927,14 @@ mod tests {
         let mut params = rcgen::CertificateParams::new(vec![cn.to_string()]).unwrap();
         params.is_ca = rcgen::IsCa::NoCa;
         params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial]));
-        params.signed_by(key, &rcgen::Issuer::from_ca_cert_der(ca.der(), key).unwrap()).unwrap().der().to_vec()
+        params
+            .signed_by(
+                key,
+                &rcgen::Issuer::from_ca_cert_der(ca.der(), key).unwrap(),
+            )
+            .unwrap()
+            .der()
+            .to_vec()
     }
 
     fn capture_with_leaf(leaf_der: Vec<u8>) -> crate::tls::TlsLeafCapture {
@@ -1010,7 +1058,7 @@ mod tests {
         let capture = crate::tls::fetch_tls_leaf_capture_with_roots(
             &format!("127.0.0.1:{}", addr.port()),
             "enclave",
-            &[pki.root.clone()],
+            std::slice::from_ref(&pki.root),
         )
         .await
         .unwrap();
@@ -1143,5 +1191,4 @@ mod tests {
         assert_eq!(outcome.source_url, "only");
         assert_eq!(fetches.get(), 1);
     }
-
 }

@@ -68,8 +68,28 @@ fn measurement_expansion_stops_at_the_vcpu_bound_and_needs_the_right_inputs() {
         "04b08000",
         "Genoa"
     ));
-    assert!(!snp_coordinator::measurement_matches_entry(&four, GENOA_1_VCPU, "0080b004", "Milan"));
-    assert!(!snp_coordinator::measurement_matches_entry(&four, EPYC_V4_1_VCPU, "0080b004", "Genoa"));
-    assert!(!snp_coordinator::measurement_matches_entry(&four, GENOA_1_VCPU, "0080b0", "Genoa"));
-    assert!(!snp_coordinator::measurement_matches_entry(&four, GENOA_1_VCPU, "", "Genoa"));
+    assert!(!snp_coordinator::measurement_matches_entry(
+        &four,
+        GENOA_1_VCPU,
+        "0080b004",
+        "Milan"
+    ));
+    assert!(!snp_coordinator::measurement_matches_entry(
+        &four,
+        EPYC_V4_1_VCPU,
+        "0080b004",
+        "Genoa"
+    ));
+    assert!(!snp_coordinator::measurement_matches_entry(
+        &four,
+        GENOA_1_VCPU,
+        "0080b0",
+        "Genoa"
+    ));
+    assert!(!snp_coordinator::measurement_matches_entry(
+        &four,
+        GENOA_1_VCPU,
+        "",
+        "Genoa"
+    ));
 }

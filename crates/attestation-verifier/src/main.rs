@@ -152,17 +152,25 @@ async fn dispatch(cli: Cli) -> anyhow::Result<u8> {
         None => cmd_run(&cli.run).await,
         Some(Command::Providers { json, database }) => cmd_providers(json, database.as_deref()),
         Some(Command::Provider { action }) => cmd_provider(action),
-        Some(Command::Check { slug, model, json, cache_dir }) => {
-            cmd_check(&slug, model.as_deref(), json, cache_dir.as_deref()).await
-        }
+        Some(Command::Check {
+            slug,
+            model,
+            json,
+            cache_dir,
+        }) => cmd_check(&slug, model.as_deref(), json, cache_dir.as_deref()).await,
         Some(Command::Run { args }) => cmd_run(&args).await,
         Some(Command::Migrate { database }) => cmd_migrate(database.as_deref()),
     }
 }
 
 fn init_logging(verbose: bool) {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default()
-        .default_filter_or(if verbose { "info" } else { "warn" })).try_init();
+    let _ =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose {
+            "info"
+        } else {
+            "warn"
+        }))
+        .try_init();
 }
 
 fn require_database(cli_path: Option<&str>) -> anyhow::Result<PathBuf> {
@@ -244,9 +252,7 @@ fn load_models_file(path: &Path) -> anyhow::Result<HashSet<String>> {
             .and_then(serde_json::Value::as_array)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("models file has no \"models\" array"))?,
-        _ => anyhow::bail!(
-            "models file must be a JSON array or an object with a \"models\" array"
-        ),
+        _ => anyhow::bail!("models file must be a JSON array or an object with a \"models\" array"),
     };
     anyhow::ensure!(entries.len() <= 5000, "models file exceeds 5000 entries");
     let mut ids = HashSet::new();
@@ -258,9 +264,7 @@ fn load_models_file(path: &Path) -> anyhow::Result<HashSet<String>> {
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| anyhow::anyhow!("model entry has no source_id"))?
                 .to_string(),
-            _ => anyhow::bail!(
-                "model entries must be strings or {{\"source_id\": ...}} objects"
-            ),
+            _ => anyhow::bail!("model entries must be strings or {{\"source_id\": ...}} objects"),
         };
         anyhow::ensure!(
             !id.is_empty() && id.trim() == id && id.len() <= 512,
@@ -271,10 +275,7 @@ fn load_models_file(path: &Path) -> anyhow::Result<HashSet<String>> {
     Ok(ids)
 }
 
-fn providers_payload(
-    database: Option<&Path>,
-    enabled: &BTreeSet<String>,
-) -> serde_json::Value {
+fn providers_payload(database: Option<&Path>, enabled: &BTreeSet<String>) -> serde_json::Value {
     serde_json::json!({
         "database": database.map(|path| path.display().to_string()),
         "providers": attestation_verifier::providers::PROVIDERS
@@ -295,9 +296,7 @@ fn providers_payload(
 fn cmd_providers(json: bool, database: Option<&str>) -> anyhow::Result<u8> {
     let database = optional_database(database);
     let enabled = match database.as_deref() {
-        Some(path) if path.exists() => {
-            attestation_verifier::storage::enabled_slugs(path)?
-        }
+        Some(path) if path.exists() => attestation_verifier::storage::enabled_slugs(path)?,
         _ => BTreeSet::new(),
     };
     if json {
@@ -326,7 +325,11 @@ fn cmd_providers(json: bool, database: Option<&str>) -> anyhow::Result<u8> {
     let total = attestation_verifier::providers::PROVIDERS.len();
     match database.as_deref() {
         Some(path) => {
-            let state = if path.exists() { "present" } else { "not found" };
+            let state = if path.exists() {
+                "present"
+            } else {
+                "not found"
+            };
             eprintln!(
                 "{total} provider(s) known, {enabled_count} enabled (database {state}: {})",
                 path.display()
@@ -377,7 +380,10 @@ fn cmd_migrate(database: Option<&str>) -> anyhow::Result<u8> {
     let database_path = require_database(database)?;
     let _writer = attestation_verifier::storage::acquire_writer(&database_path)?;
     attestation_verifier::storage::migrate_database(&database_path)?;
-    eprintln!("Migrated attestation database at {}", database_path.display());
+    eprintln!(
+        "Migrated attestation database at {}",
+        database_path.display()
+    );
     Ok(0)
 }
 
@@ -390,17 +396,21 @@ fn default_check_cache_dir() -> PathBuf {
         return PathBuf::from(dir).join("attestation-verifier");
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".cache").join("attestation-verifier");
+        return PathBuf::from(home)
+            .join(".cache")
+            .join("attestation-verifier");
     }
     std::env::temp_dir().join("attestation-verifier-cache")
 }
 
 async fn check_targets(slug: &str, model: Option<&str>) -> anyhow::Result<Vec<CheckTarget>> {
     match model {
-        None => Ok(build_targets_with_catalogs(None, None, None, None, None, None)
-            .into_iter()
-            .filter(|target| target.provider == slug)
-            .collect()),
+        None => Ok(
+            build_targets_with_catalogs(None, None, None, None, None, None)
+                .into_iter()
+                .filter(|target| target.provider == slug)
+                .collect(),
+        ),
         Some(model) => model_check_targets(slug, model).await,
     }
 }
@@ -458,9 +468,7 @@ async fn model_check_targets(slug: &str, model: &str) -> anyhow::Result<Vec<Chec
                 (slug == "ppq").then_some(&catalog),
             )
             .into_iter()
-            .filter(|target| {
-                target.provider == slug && target.model.as_deref() == Some(model)
-            })
+            .filter(|target| target.provider == slug && target.model.as_deref() == Some(model))
             .collect();
             anyhow::ensure!(
                 !targets.is_empty(),
@@ -520,9 +528,15 @@ async fn cmd_check(
                 .as_deref()
                 .map(|error| format!(" — {error}"))
                 .unwrap_or_default();
-            println!("{mark} {}/{}: {}{}", check.provider, check.label, check.status, error);
+            println!(
+                "{mark} {}/{}: {}{}",
+                check.provider, check.label, check.status, error
+            );
         }
-        let verified = checks.iter().filter(|check| check.status == "verified").count();
+        let verified = checks
+            .iter()
+            .filter(|check| check.status == "verified")
+            .count();
         eprintln!("{verified}/{} check(s) verified", checks.len());
     }
     Ok(if checks.iter().all(|check| check.status == "verified") {
@@ -550,14 +564,16 @@ async fn cmd_run(args: &RunArgs) -> anyhow::Result<u8> {
         .transpose()?
         .unwrap_or_default();
     anyhow::ensure!(
-        !args.migrate_only
-            || (args.only.is_none() && args.output.is_none() && accepted.is_empty()),
+        !args.migrate_only || (args.only.is_none() && args.output.is_none() && accepted.is_empty()),
         "--migrate-only cannot be combined with run selectors or output"
     );
     if args.migrate_only {
         let _writer = attestation_verifier::storage::acquire_writer(&database_path)?;
         attestation_verifier::storage::migrate_database(&database_path)?;
-        eprintln!("Migrated attestation database at {}", database_path.display());
+        eprintln!(
+            "Migrated attestation database at {}",
+            database_path.display()
+        );
         return Ok(0);
     }
     // Scope is resolved before the writer lock so that "nothing enabled" creates no files.
@@ -591,11 +607,17 @@ async fn cmd_run(args: &RunArgs) -> anyhow::Result<u8> {
     let run_id = attestation_verifier::storage::begin_run(&database_path, &run)?;
     for provider in &selected {
         let mut attempt = attestation_verifier::runner::ProviderAttempt {
-            provider: provider.clone(), status: "running".to_string(),
-            discovery_status: "running".to_string(), started_at: started_at.clone(),
-            completed_at: String::new(), discovered_target_ids: Vec::new(),
-            expected_target_ids: Vec::new(), attempted_target_ids: Vec::new(),
-            completed_target_ids: Vec::new(), exclusions: Vec::new(), error: None,
+            provider: provider.clone(),
+            status: "running".to_string(),
+            discovery_status: "running".to_string(),
+            started_at: started_at.clone(),
+            completed_at: String::new(),
+            discovered_target_ids: Vec::new(),
+            expected_target_ids: Vec::new(),
+            attempted_target_ids: Vec::new(),
+            completed_target_ids: Vec::new(),
+            exclusions: Vec::new(),
+            error: None,
         };
         attestation_verifier::storage::record_progress(&database_path, run_id, &mut attempt, None)?;
     }
@@ -605,21 +627,25 @@ async fn cmd_run(args: &RunArgs) -> anyhow::Result<u8> {
         let mut outcome = match provider.as_str() {
             "prem" => {
                 let published = match args.models_file.as_deref() {
-                    Some(path) => load_models_file(path)
-                        .map(|ids| (ids, Vec::new()))
-                        .map_err(|error| attestation_verifier::VerifyError::Decode {
-                            reason: format!(
-                                "Prem models file {} discovery failed: {error:#}",
-                                path.display()
-                            ),
-                        }),
+                    Some(path) => {
+                        load_models_file(path)
+                            .map(|ids| (ids, Vec::new()))
+                            .map_err(|error| attestation_verifier::VerifyError::Decode {
+                                reason: format!(
+                                    "Prem models file {} discovery failed: {error:#}",
+                                    path.display()
+                                ),
+                            })
+                    }
                     None => Err(attestation_verifier::VerifyError::Decode {
                         reason: "prem requires --models-file <path> listing upstream model ids"
                             .to_string(),
                     }),
                 };
                 let (catalog, outcome) = catalog_discovery(published, accepted.contains(provider));
-                if let Some(catalog) = catalog { catalogs.insert(provider.clone(), catalog); }
+                if let Some(catalog) = catalog {
+                    catalogs.insert(provider.clone(), catalog);
+                }
                 outcome
             }
             "venice" | "redpill" | "near" | "nanogpt" | "tinfoil" | "ppq" => {
@@ -627,7 +653,9 @@ async fn cmd_run(args: &RunArgs) -> anyhow::Result<u8> {
                     attestation_verifier::runner::fetch_model_catalog_detailed(provider).await,
                     accepted.contains(provider),
                 );
-                if let Some(catalog) = catalog { catalogs.insert(provider.clone(), catalog); }
+                if let Some(catalog) = catalog {
+                    catalogs.insert(provider.clone(), catalog);
+                }
                 outcome
             }
             "chutes" | "privatemode" => {
@@ -642,157 +670,265 @@ async fn cmd_run(args: &RunArgs) -> anyhow::Result<u8> {
                         if found.targets.is_empty() && found.discovery.status == "complete" {
                             found.discovery.status = if accepted.contains(provider) {
                                 "intentional-empty"
-                            } else { "failed" }.to_string();
+                            } else {
+                                "failed"
+                            }
+                            .to_string();
                             if !accepted.contains(provider) {
-                                found.discovery.error = Some("Unexpectedly empty discovered target set".to_string());
+                                found.discovery.error =
+                                    Some("Unexpectedly empty discovered target set".to_string());
                             }
                         }
                         targets.extend(found.targets);
                         found.discovery
                     }
                     Err(error) => attestation_verifier::runner::ProviderDiscovery {
-                        status: "failed".to_string(), error: Some(error.to_string()),
+                        status: "failed".to_string(),
+                        error: Some(error.to_string()),
                         ..Default::default()
                     },
                 }
             }
             _ => attestation_verifier::runner::ProviderDiscovery {
-                status: "complete".to_string(), ..Default::default()
+                status: "complete".to_string(),
+                ..Default::default()
             },
         };
-        outcome.expected_target_ids = targets.iter().filter(|target| target.provider == *provider)
-            .map(|target| target.id.clone()).collect();
+        outcome.expected_target_ids = targets
+            .iter()
+            .filter(|target| target.provider == *provider)
+            .map(|target| target.id.clone())
+            .collect();
         if let Some(catalog) = catalogs.get(provider) {
             let mut emitted = HashSet::new();
             let mut models: Vec<&String> = catalog.iter().collect();
             models.sort_unstable();
             for model in models {
                 if !is_supported_catalog_model(provider, model) {
-                    outcome.exclusions.push(attestation_verifier::runner::ProviderAttemptExclusion {
-                        model: Some(model.clone()), target: None,
-                        reason: "unsupported utility/modality or non-confidential model class".to_string(),
-                    });
+                    outcome.exclusions.push(
+                        attestation_verifier::runner::ProviderAttemptExclusion {
+                            model: Some(model.clone()),
+                            target: None,
+                            reason: "unsupported utility/modality or non-confidential model class"
+                                .to_string(),
+                        },
+                    );
                     continue;
                 }
-                if let Some(id) = model_check_id(provider, model).filter(|id| emitted.insert(id.clone())) {
+                if let Some(id) =
+                    model_check_id(provider, model).filter(|id| emitted.insert(id.clone()))
+                {
                     outcome.expected_target_ids.push(id);
                 } else {
                     outcome.status = "partial".to_string();
-                    outcome.error = Some("Catalog contains an uncheckable or ambiguous target identity".to_string());
-                    outcome.exclusions.push(attestation_verifier::runner::ProviderAttemptExclusion {
-                        model: Some(model.clone()), target: None,
-                        reason: "uncheckable or colliding target id".to_string(),
-                    });
+                    outcome.error = Some(
+                        "Catalog contains an uncheckable or ambiguous target identity".to_string(),
+                    );
+                    outcome.exclusions.push(
+                        attestation_verifier::runner::ProviderAttemptExclusion {
+                            model: Some(model.clone()),
+                            target: None,
+                            reason: "uncheckable or colliding target id".to_string(),
+                        },
+                    );
                 }
             }
         }
         outcome.expected_target_ids.sort_unstable();
         outcome.expected_target_ids.dedup();
-        let previous = attestation_verifier::storage::previous_expected_targets(&database_path, run_id, provider)?;
+        let previous = attestation_verifier::storage::previous_expected_targets(
+            &database_path,
+            run_id,
+            provider,
+        )?;
         guard_coverage_removal(&mut outcome, &previous, accepted.contains(provider));
         let mut attempt = attestation_verifier::runner::ProviderAttempt {
-            provider: provider.clone(), status: "running".to_string(),
-            discovery_status: outcome.status.clone(), started_at: started_at.clone(),
+            provider: provider.clone(),
+            status: "running".to_string(),
+            discovery_status: outcome.status.clone(),
+            started_at: started_at.clone(),
             completed_at: String::new(),
             discovered_target_ids: outcome.expected_target_ids.clone(),
             expected_target_ids: outcome.expected_target_ids.clone(),
-            attempted_target_ids: Vec::new(), completed_target_ids: Vec::new(),
-            exclusions: outcome.exclusions.clone(), error: outcome.error.clone(),
+            attempted_target_ids: Vec::new(),
+            completed_target_ids: Vec::new(),
+            exclusions: outcome.exclusions.clone(),
+            error: outcome.error.clone(),
         };
         attestation_verifier::storage::record_progress(&database_path, run_id, &mut attempt, None)?;
         outcome.expected_target_ids = attempt.expected_target_ids;
         discovery.insert(provider.clone(), outcome);
     }
     let mut generated = build_targets_with_catalogs(
-        catalogs.get("tinfoil"), catalogs.get("venice"), catalogs.get("redpill"),
-        catalogs.get("near"), catalogs.get("nanogpt"), catalogs.get("ppq"),
+        catalogs.get("tinfoil"),
+        catalogs.get("venice"),
+        catalogs.get("redpill"),
+        catalogs.get("near"),
+        catalogs.get("nanogpt"),
+        catalogs.get("ppq"),
     );
     let prem_api_key = std::env::var("PREM_API_KEY").unwrap_or_default();
-    emit_model_targets(&mut generated, "prem", catalogs.get("prem"),
-        "https://gateway.prem.io", "gateway.prem.io", "", |metadata| {
-            if !prem_api_key.is_empty() { metadata.insert("api_key".into(), prem_api_key.clone()); }
-        });
+    emit_model_targets(
+        &mut generated,
+        "prem",
+        catalogs.get("prem"),
+        "https://gateway.prem.io",
+        "gateway.prem.io",
+        "",
+        |metadata| {
+            if !prem_api_key.is_empty() {
+                metadata.insert("api_key".into(), prem_api_key.clone());
+            }
+        },
+    );
     // Chutes and Privatemode targets were already added by their own discovery.
-    targets.extend(generated.into_iter().filter(|target| target.model.is_some()
-        && !matches!(target.provider.as_str(), "chutes" | "privatemode")
-        && selected.contains(&target.provider)));
+    targets.extend(generated.into_iter().filter(|target| {
+        target.model.is_some()
+            && !matches!(target.provider.as_str(), "chutes" | "privatemode")
+            && selected.contains(&target.provider)
+    }));
     run.set_targets(&targets);
     attestation_verifier::storage::update_run_context(&database_path, run_id, &run)?;
-    let recorded: std::collections::BTreeMap<_, _> = run.targets.iter()
-        .map(|target| ((target.provider.as_str(), target.id.as_str()), target)).collect();
+    let recorded: std::collections::BTreeMap<_, _> = run
+        .targets
+        .iter()
+        .map(|target| ((target.provider.as_str(), target.id.as_str()), target))
+        .collect();
     let sink = |progress: attestation_verifier::runner::RunProgress<'_>| -> anyhow::Result<()> {
         use attestation_verifier::runner::RunProgress;
         match progress {
-            RunProgress::AttemptUpdated(attempt) =>
-                attestation_verifier::storage::record_progress(&database_path, run_id, attempt, None),
+            RunProgress::AttemptUpdated(attempt) => attestation_verifier::storage::record_progress(
+                &database_path,
+                run_id,
+                attempt,
+                None,
+            ),
             RunProgress::CheckCompleted { attempt, check } => {
-                let target = recorded.get(&(check.provider.as_str(), check.id.as_str()))
+                let target = recorded
+                    .get(&(check.provider.as_str(), check.id.as_str()))
                     .ok_or_else(|| anyhow::anyhow!("completed check has no recorded target"))?;
                 attestation_verifier::storage::record_progress(
-                    &database_path, run_id, attempt, Some((check, target)),
+                    &database_path,
+                    run_id,
+                    attempt,
+                    Some((check, target)),
                 )
             }
         }
     };
-    eprintln!("Zero-trust TEE verifier: {} checks; run #{}", targets.len(), run_id);
-    let (checks, attempts) = attestation_verifier::runner::run_all_with_progress(
-        &targets, &policy, &discovery, &sink,
-    ).await?;
+    eprintln!(
+        "Zero-trust TEE verifier: {} checks; run #{}",
+        targets.len(),
+        run_id
+    );
+    let (checks, attempts) =
+        attestation_verifier::runner::run_all_with_progress(&targets, &policy, &discovery, &sink)
+            .await?;
     drop(recorded);
     run.finish(checks, attempts);
     attestation_verifier::storage::finalize_run(&database_path, run_id, &run)?;
-    eprintln!("Stored run #{}: {} checks, {} verified, {} partial, {} failed, {} unreachable",
-        run_id, run.summary.total, run.summary.verified, run.summary.partial,
-        run.summary.failed, run.summary.unreachable);
+    eprintln!(
+        "Stored run #{}: {} checks, {} verified, {} partial, {} failed, {} unreachable",
+        run_id,
+        run.summary.total,
+        run.summary.verified,
+        run.summary.partial,
+        run.summary.failed,
+        run.summary.unreachable
+    );
     if let Some(output) = &args.output {
         std::fs::write(output, serde_json::to_vec_pretty(&run)?)?;
     }
     Ok(0)
 }
 
-fn parse_provider_list(value: &str, known: &std::collections::BTreeSet<String>)
-    -> anyhow::Result<std::collections::BTreeSet<String>>
-{
+fn parse_provider_list(
+    value: &str,
+    known: &std::collections::BTreeSet<String>,
+) -> anyhow::Result<std::collections::BTreeSet<String>> {
     let mut selected = std::collections::BTreeSet::new();
     for provider in value.split(',').map(str::trim) {
-        anyhow::ensure!(known.contains(provider), "unknown or empty provider selector");
-        anyhow::ensure!(selected.insert(provider.to_string()), "duplicate provider selector");
+        anyhow::ensure!(
+            known.contains(provider),
+            "unknown or empty provider selector"
+        );
+        anyhow::ensure!(
+            selected.insert(provider.to_string()),
+            "duplicate provider selector"
+        );
     }
     Ok(selected)
 }
 
 fn catalog_discovery(
-    result: Result<(HashSet<String>, Vec<attestation_verifier::runner::ProviderAttemptExclusion>),
-        attestation_verifier::VerifyError>,
+    result: Result<
+        (
+            HashSet<String>,
+            Vec<attestation_verifier::runner::ProviderAttemptExclusion>,
+        ),
+        attestation_verifier::VerifyError,
+    >,
     accept_empty: bool,
-) -> (Option<HashSet<String>>, attestation_verifier::runner::ProviderDiscovery) {
+) -> (
+    Option<HashSet<String>>,
+    attestation_verifier::runner::ProviderDiscovery,
+) {
     use attestation_verifier::runner::ProviderDiscovery;
     match result {
-        Err(error) => (None, ProviderDiscovery {
-            status: "failed".to_string(), error: Some(error.to_string()), ..Default::default()
-        }),
+        Err(error) => (
+            None,
+            ProviderDiscovery {
+                status: "failed".to_string(),
+                error: Some(error.to_string()),
+                ..Default::default()
+            },
+        ),
         Ok((ids, exclusions)) => {
             let malformed = exclusions.iter().any(|item| item.model.is_none());
-            let status = if ids.is_empty() && (!accept_empty || malformed) { "failed" }
-                else if malformed { "partial" }
-                else if ids.is_empty() { "intentional-empty" } else { "complete" };
+            let status = if ids.is_empty() && (!accept_empty || malformed) {
+                "failed"
+            } else if malformed {
+                "partial"
+            } else if ids.is_empty() {
+                "intentional-empty"
+            } else {
+                "complete"
+            };
             let error = match status {
                 "failed" => Some("Unexpectedly empty or malformed model catalog".to_string()),
                 "partial" => Some("Model catalog contains malformed identities".to_string()),
                 _ => None,
             };
-            (Some(ids), ProviderDiscovery { status: status.to_string(), exclusions, error, ..Default::default() })
+            (
+                Some(ids),
+                ProviderDiscovery {
+                    status: status.to_string(),
+                    exclusions,
+                    error,
+                    ..Default::default()
+                },
+            )
         }
     }
 }
 
 fn guard_coverage_removal(
     outcome: &mut attestation_verifier::runner::ProviderDiscovery,
-    previous: &[String], accepted: bool,
+    previous: &[String],
+    accepted: bool,
 ) {
-    if accepted || previous.is_empty() || outcome.status != "complete" { return; }
-    let current: HashSet<&str> = outcome.expected_target_ids.iter().map(String::as_str).collect();
-    let retained = previous.iter().filter(|id| current.contains(id.as_str())).count();
+    if accepted || previous.is_empty() || outcome.status != "complete" {
+        return;
+    }
+    let current: HashSet<&str> = outcome
+        .expected_target_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let retained = previous
+        .iter()
+        .filter(|id| current.contains(id.as_str()))
+        .count();
     if retained * 2 < previous.len() {
         outcome.status = "partial".to_string();
         outcome.error = Some(format!("Unexpected mass coverage removal: {retained}/{} previous targets retained; review source before accepting removals", previous.len()));
@@ -899,7 +1035,9 @@ async fn fetch_chutes_model_targets_detailed(
 }
 
 fn chutes_model_targets(
-    mut models: OpenAiModelsResponse, chutes: ChutesApiResponse, api_key: &str,
+    mut models: OpenAiModelsResponse,
+    chutes: ChutesApiResponse,
+    api_key: &str,
 ) -> Result<DiscoveredTargets, Box<dyn std::error::Error + Send + Sync>> {
     if models.data.len() > 5000 || chutes.items.len() > 5000 {
         return Err("Chutes discovery exceeds 5000 entries".into());
@@ -910,41 +1048,52 @@ fn chutes_model_targets(
     let mut ambiguous = HashSet::new();
     for mut item in chutes.items {
         match chute_items.entry(std::mem::take(&mut item.name)) {
-            std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(item); }
-            std::collections::hash_map::Entry::Occupied(entry) => { ambiguous.insert(entry.key().clone()); }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(item);
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                ambiguous.insert(entry.key().clone());
+            }
         }
     }
     models.data.sort_by(|left, right| left.id.cmp(&right.id));
-    let duplicate_models: HashSet<String> = models.data.windows(2)
-        .filter(|pair| pair[0].id == pair[1].id).map(|pair| pair[0].id.clone()).collect();
+    let duplicate_models: HashSet<String> = models
+        .data
+        .windows(2)
+        .filter(|pair| pair[0].id == pair[1].id)
+        .map(|pair| pair[0].id.clone())
+        .collect();
     let mut emitted = HashSet::new();
     let mut targets = Vec::new();
     let mut exclusions = Vec::new();
     for model in models.data {
-        if model.id.trim().is_empty() || model.id.len() > 512
-            || duplicate_models.contains(&model.id) || ambiguous.contains(&model.id)
+        if model.id.trim().is_empty()
+            || model.id.len() > 512
+            || duplicate_models.contains(&model.id)
+            || ambiguous.contains(&model.id)
         {
             incomplete = true;
             exclusions.push(attestation_verifier::runner::ProviderAttemptExclusion {
-                target: None, model: Some(model.id), reason: "Missing or ambiguous exact model/chute identity".into(),
+                target: None,
+                model: Some(model.id),
+                reason: "Missing or ambiguous exact model/chute identity".into(),
             });
             continue;
         }
         let Some(chute) = chute_items.get(&model.id) else {
             incomplete = true;
-            exclusions.push(
-                attestation_verifier::runner::ProviderAttemptExclusion {
-                    target: None,
-                    model: Some(model.id.clone()),
-                    reason:
-                        "Catalog model has no exact source-id chute join".to_string(),
-                },
-            );
+            exclusions.push(attestation_verifier::runner::ProviderAttemptExclusion {
+                target: None,
+                model: Some(model.id.clone()),
+                reason: "Catalog model has no exact source-id chute join".to_string(),
+            });
             continue;
         };
         if !chute.tee {
             exclusions.push(attestation_verifier::runner::ProviderAttemptExclusion {
-                target: None, model: Some(model.id), reason: "Structured chute TEE flag is false".into(),
+                target: None,
+                model: Some(model.id),
+                reason: "Structured chute TEE flag is false".into(),
             });
             continue;
         }
@@ -952,7 +1101,9 @@ fn chutes_model_targets(
         if !emitted.insert(check_id.clone()) {
             incomplete = true;
             exclusions.push(attestation_verifier::runner::ProviderAttemptExclusion {
-                target: Some(check_id), model: Some(model.id), reason: "Colliding target identity".into(),
+                target: Some(check_id),
+                model: Some(model.id),
+                reason: "Colliding target identity".into(),
             });
             continue;
         }
@@ -1033,12 +1184,12 @@ fn chutes_model_targets(
             status: if incomplete { "partial" } else { "complete" }.to_string(),
             expected_target_ids: Vec::new(),
             exclusions,
-            error: incomplete.then(|| "Chutes catalog was truncated, ambiguous, or could not be fully joined".to_string()),
+            error: incomplete.then(|| {
+                "Chutes catalog was truncated, ambiguous, or could not be fully joined".to_string()
+            }),
         },
     })
-
 }
-
 
 async fn fetch_privatemode_model_targets_detailed(
 ) -> Result<DiscoveredTargets, Box<dyn std::error::Error + Send + Sync>> {
@@ -1075,7 +1226,9 @@ async fn fetch_privatemode_model_targets_detailed(
         )
         .await?,
     )?;
-    if models.data.len() > 5000 { return Err("Privatemode catalog exceeds 5000 entries".into()); }
+    if models.data.len() > 5000 {
+        return Err("Privatemode catalog exceeds 5000 entries".into());
+    }
     let mut exclusions = Vec::new();
     let mut emitted = HashSet::new();
     let mut incomplete = false;
@@ -1085,7 +1238,9 @@ async fn fetch_privatemode_model_targets_detailed(
         if model.id.trim().is_empty() || model.id.len() > 512 || !emitted.insert(check_id.clone()) {
             incomplete = true;
             exclusions.push(attestation_verifier::runner::ProviderAttemptExclusion {
-                target: Some(check_id), model: Some(model.id), reason: "Missing or colliding source identity".into(),
+                target: Some(check_id),
+                model: Some(model.id),
+                reason: "Missing or colliding source identity".into(),
             });
             continue;
         }
@@ -1433,8 +1588,15 @@ fn is_supported_catalog_model(provider: &str, model: &str) -> bool {
         "websearch",
     ];
 
-    const TINFOIL_CHECKED_MODALITY_TERM: &[&str] =
-        &["audio", "embed", "embedding", "whisper", "stt", "tts", "voxtral"];
+    const TINFOIL_CHECKED_MODALITY_TERM: &[&str] = &[
+        "audio",
+        "embed",
+        "embedding",
+        "whisper",
+        "stt",
+        "tts",
+        "voxtral",
+    ];
 
     let has_non_confidential_term = |candidate: &str| {
         NON_CONFIDENTIAL_TERM
@@ -1463,11 +1625,23 @@ mod tests {
     #[test]
     fn prem_published_ids_are_not_filtered_again_by_modality_or_name() {
         let models: HashSet<String> = ["vendor/audio-model", "vendor/chat-with-image-context"]
-            .into_iter().map(str::to_owned).collect();
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let mut targets = Vec::new();
-        emit_model_targets(&mut targets, "prem", Some(&models),
-            "https://gateway.prem.io", "gateway.prem.io", "", |_| {});
-        let emitted: HashSet<&str> = targets.iter().filter_map(|target| target.model.as_deref()).collect();
+        emit_model_targets(
+            &mut targets,
+            "prem",
+            Some(&models),
+            "https://gateway.prem.io",
+            "gateway.prem.io",
+            "",
+            |_| {},
+        );
+        let emitted: HashSet<&str> = targets
+            .iter()
+            .filter_map(|target| target.model.as_deref())
+            .collect();
         let expected: HashSet<&str> = models.iter().map(String::as_str).collect();
         assert_eq!(emitted, expected);
     }
@@ -1476,29 +1650,48 @@ mod tests {
     fn chutes_uses_structured_tee_and_exact_model_join_not_name_substrings() {
         let models = serde_json::from_value(serde_json::json!({"data": [
             {"id": "org/plain-name"}, {"id": "org/tee-but-not-confidential"}
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         let chutes = serde_json::from_value(serde_json::json!({"items": [
             {"chute_id": "a", "name": "org/plain-name", "tee": true},
             {"chute_id": "b", "name": "org/tee-but-not-confidential", "tee": false}
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         let found = chutes_model_targets(models, chutes, "fixture-key").unwrap();
-        assert_eq!(found.targets.iter().map(|target| target.model.as_deref()).collect::<Vec<_>>(),
-            [Some("org/plain-name")]);
+        assert_eq!(
+            found
+                .targets
+                .iter()
+                .map(|target| target.model.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("org/plain-name")]
+        );
         assert_eq!(found.discovery.status, "complete");
-        assert_eq!(found.discovery.exclusions[0].model.as_deref(), Some("org/tee-but-not-confidential"));
+        assert_eq!(
+            found.discovery.exclusions[0].model.as_deref(),
+            Some("org/tee-but-not-confidential")
+        );
     }
 
     #[test]
     fn ambiguous_chute_names_never_choose_the_first_attestation_subject() {
-        let models = serde_json::from_value(serde_json::json!({"data": [{"id": "org/model"}]})).unwrap();
+        let models =
+            serde_json::from_value(serde_json::json!({"data": [{"id": "org/model"}]})).unwrap();
         let chutes = serde_json::from_value(serde_json::json!({"items": [
             {"chute_id": "a", "name": "org/model", "tee": true},
             {"chute_id": "b", "name": "org/model", "tee": true}
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         let found = chutes_model_targets(models, chutes, "fixture-key").unwrap();
-        assert!(found.targets.is_empty(), "ambiguous subjects cannot receive a positive target");
+        assert!(
+            found.targets.is_empty(),
+            "ambiguous subjects cannot receive a positive target"
+        );
         assert_eq!(found.discovery.status, "partial");
-        assert_eq!(found.discovery.exclusions[0].model.as_deref(), Some("org/model"));
+        assert_eq!(
+            found.discovery.exclusions[0].model.as_deref(),
+            Some("org/model")
+        );
     }
 
     #[test]
@@ -1507,11 +1700,17 @@ mod tests {
         assert_eq!(unexpected.status, "failed");
         let (_, reviewed) = catalog_discovery(Ok((HashSet::new(), Vec::new())), true);
         assert_eq!(reviewed.status, "intentional-empty");
-        let (_, malformed) = catalog_discovery(Ok((HashSet::new(), vec![
-            attestation_verifier::runner::ProviderAttemptExclusion {
-                target: None, model: None, reason: "Missing stable identity".into(),
-            }
-        ])), true);
+        let (_, malformed) = catalog_discovery(
+            Ok((
+                HashSet::new(),
+                vec![attestation_verifier::runner::ProviderAttemptExclusion {
+                    target: None,
+                    model: None,
+                    reason: "Missing stable identity".into(),
+                }],
+            )),
+            true,
+        );
         assert_eq!(malformed.status, "failed");
     }
 
@@ -1528,7 +1727,9 @@ mod tests {
     fn mass_removals_need_review_but_ordinary_delists_do_not() {
         let previous = vec!["a".into(), "b".into(), "c".into(), "d".into()];
         let mut outcome = attestation_verifier::runner::ProviderDiscovery {
-            status: "complete".into(), expected_target_ids: vec!["a".into()], ..Default::default()
+            status: "complete".into(),
+            expected_target_ids: vec!["a".into()],
+            ..Default::default()
         };
         guard_coverage_removal(&mut outcome, &previous, false);
         assert_eq!(outcome.status, "partial");
@@ -1888,9 +2089,19 @@ mod tests {
         let providers = payload["providers"]
             .as_array()
             .expect("providers is an array");
-        assert_eq!(providers.len(), attestation_verifier::providers::PROVIDERS.len());
+        assert_eq!(
+            providers.len(),
+            attestation_verifier::providers::PROVIDERS.len()
+        );
         for entry in providers {
-            for key in ["slug", "name", "summary", "enabled", "model_checks", "env_vars"] {
+            for key in [
+                "slug",
+                "name",
+                "summary",
+                "enabled",
+                "model_checks",
+                "env_vars",
+            ] {
                 assert!(entry.get(key).is_some(), "missing key {key} in {entry}");
             }
             assert!(entry["env_vars"].is_array());
@@ -2011,7 +2222,9 @@ mod tests {
             .is_empty());
         let conn = rusqlite::Connection::open(&path).unwrap();
         let runs: i64 = conn
-            .query_row("SELECT COUNT(*) FROM attestation_runs", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM attestation_runs", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(runs, 1);
         let attempts: i64 = conn
@@ -2063,5 +2276,4 @@ mod tests {
             .expect("discovery records why it failed");
         assert!(error.contains("PRIVATEMODE_API_KEY"), "{error}");
     }
-
 }

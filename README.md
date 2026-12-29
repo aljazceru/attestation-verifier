@@ -109,6 +109,7 @@ cargo build --release -p attestation-verifier --locked
 Needs a Rust toolchain and a C compiler (`aws-lc-sys`, `ring` and the bundled SQLite are compiled
 from C). The binary is `target/release/attestation-verifier`. There are no runtime configuration
 files: the provider roster, the policy and `crates/attestation-verifier/policies/` are compiled in.
+Before merging, run `cargo fmt --all -- --check`, Clippy, `cargo test --workspace --locked` and a release build locally.
 
 ## Quickstart
 

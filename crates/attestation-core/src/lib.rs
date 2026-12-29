@@ -35,11 +35,3 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-pub(crate) fn invalid(message: impl Into<String>) -> Error {
-    Error::InvalidEvidence(message.into())
-}
-
-pub(crate) fn invalid_certificate(message: impl Into<String>) -> Error {
-    Error::InvalidCertificate(message.into())
-}

@@ -63,8 +63,14 @@ pub fn manifest_postcard(manifest: &PodManifest) -> Vec<u8> {
 }
 
 fn bind(nonce: &[u8; 64], value_postcard: &[u8]) -> [u8; 64] {
-    let digest = Sha512::new().chain_update(nonce).chain_update(value_postcard).finalize();
-    digest.as_slice().try_into().expect("SHA-512 yields 64 bytes")
+    let digest = Sha512::new()
+        .chain_update(nonce)
+        .chain_update(value_postcard)
+        .finalize();
+    digest
+        .as_slice()
+        .try_into()
+        .expect("SHA-512 yields 64 bytes")
 }
 
 pub fn cpu_nonce(nonce: &[u8; 64], manifest: &PodManifest) -> [u8; 64] {
@@ -138,13 +144,16 @@ pub fn cpu_report_postcard(report: &super::report::CpuReport) -> Result<Vec<u8>,
         super::report::CpuReport::Tdx(quote) => Ok(cpu_report_postcard_tdx(quote)),
         super::report::CpuReport::Sev(quote) => Ok(cpu_report_postcard_sev(quote)),
         super::report::CpuReport::Azr(_) => Err(VerifyError::Policy {
-            reason: "Prem returned an Azure (Azr) CPU report; no binding or appraisal exists".into(),
+            reason: "Prem returned an Azure (Azr) CPU report; no binding or appraisal exists"
+                .into(),
         }),
     }
 }
 
 pub fn gpu_nonce(nonce: &[u8; 64], cpu_report_postcard: &[u8]) -> [u8; 32] {
-    bind(nonce, cpu_report_postcard)[..32].try_into().expect("32 of 64 bytes")
+    bind(nonce, cpu_report_postcard)[..32]
+        .try_into()
+        .expect("32 of 64 bytes")
 }
 
 #[cfg(test)]
@@ -157,8 +166,13 @@ mod tests {
         for value in [0u64, 1, 127, 128, 300, 16383, 16384, u32::MAX as u64] {
             put_varint(&mut out, value);
         }
-        assert_eq!(out, [0x00, 0x01, 0x7f, 0x80, 0x01, 0xac, 0x02, 0xff, 0x7f, 0x80, 0x80, 0x01,
-            0xff, 0xff, 0xff, 0xff, 0x0f]);
+        assert_eq!(
+            out,
+            [
+                0x00, 0x01, 0x7f, 0x80, 0x01, 0xac, 0x02, 0xff, 0x7f, 0x80, 0x80, 0x01, 0xff, 0xff,
+                0xff, 0xff, 0x0f
+            ]
+        );
         let mut text = Vec::new();
         put_string(&mut text, "v0.3.21");
         assert_eq!(text, [7, b'v', b'0', b'.', b'3', b'.', b'2', b'1']);
@@ -170,13 +184,20 @@ mod tests {
 
     #[test]
     fn manifest_postcard_matches_the_documented_field_order() {
-        let live = PodManifest { podvm_version: "v0.3.21".into(), init_data: None, workload_id: "dsv41-flash-b200-hgx-8-768g".into() };
+        let live = PodManifest {
+            podvm_version: "v0.3.21".into(),
+            init_data: None,
+            workload_id: "dsv41-flash-b200-hgx-8-768g".into(),
+        };
         let mut expected = vec![7];
         expected.extend_from_slice(b"v0.3.21");
         expected.push(27);
         expected.extend_from_slice(b"dsv41-flash-b200-hgx-8-768g");
         assert_eq!(manifest_postcard(&live), expected);
-        let with_init = PodManifest { init_data: Some(InitData { gpus: 8 }), ..live.clone() };
+        let with_init = PodManifest {
+            init_data: Some(InitData { gpus: 8 }),
+            ..live.clone()
+        };
         let mut expected = vec![7];
         expected.extend_from_slice(b"v0.3.21");
         expected.push(8);

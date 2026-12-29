@@ -72,7 +72,7 @@ fn update_venice_rate_limit(headers: &reqwest::header::HeaderMap) {
     };
 
     VENICE_RATE_LIMIT_UNTIL_UNIX
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
             Some(old.max(reset_at))
         })
         .ok();
@@ -379,7 +379,9 @@ struct DstackEnvelope {
 
 #[derive(Debug)]
 enum DstackPlatform {
-    Tdx { quote: Vec<u8> },
+    Tdx {
+        quote: Vec<u8>,
+    },
     Snp {
         report: Vec<u8>,
         cert_chain: Vec<Vec<u8>>,
@@ -443,9 +445,9 @@ fn validate_dstack_snp_cert_chain(chain: &[Vec<u8>]) -> Result<(), VerifyError> 
     }
 }
 
-fn parse_ghcb_certificate_table(
-    table: &[u8],
-) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), String> {
+type GhcbCertificates = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn parse_ghcb_certificate_table(table: &[u8]) -> Result<GhcbCertificates, String> {
     const VCEK_GUID: u128 = 0x63da758d_e664_4564_adc5_f4b93be8accd;
     const ASK_GUID: u128 = 0x4ab7b379_bbac_4fe4_a02f_05aef327c782;
     let mut ask: Option<Vec<u8>> = None;
@@ -536,9 +538,7 @@ fn decode_dstack_envelope(bytes: &[u8]) -> Result<DstackEnvelope, VerifyError> {
                 .unwrap_or(0);
             if version != 5 {
                 return Err(VerifyError::Decode {
-                    reason: format!(
-                        "unsupported dstack SNP report version {version}: expected 5"
-                    ),
+                    reason: format!("unsupported dstack SNP report version {version}: expected 5"),
                 });
             }
             let vmpl = report_le_u32(&report, 0x30).unwrap_or(u32::MAX);
@@ -611,27 +611,20 @@ impl<'a> ScaleCursor<'a> {
     }
 
     fn compact(&mut self) -> Result<usize, VerifyError> {
-        let first = *self
-            .data
-            .get(self.pos)
-            .ok_or_else(|| VerifyError::Decode {
-                reason: "dstack attestation truncated inside a compact integer".to_string(),
-            })?;
+        let first = *self.data.get(self.pos).ok_or_else(|| VerifyError::Decode {
+            reason: "dstack attestation truncated inside a compact integer".to_string(),
+        })?;
         match first & 0b11 {
             0 => {
                 self.pos += 1;
                 Ok((first >> 2) as usize)
             }
             1 => {
-                let raw = u16::from_le_bytes(
-                    self.take(2)?.try_into().expect("2 bytes"),
-                );
+                let raw = u16::from_le_bytes(self.take(2)?.try_into().expect("2 bytes"));
                 Ok((raw >> 2) as usize)
             }
             2 => {
-                let raw = u32::from_le_bytes(
-                    self.take(4)?.try_into().expect("4 bytes"),
-                );
+                let raw = u32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes"));
                 Ok((raw >> 2) as usize)
             }
             // SCALE's big-integer mode starts at 2^30, beyond `MAX_DSTACK_EVIDENCE`.
@@ -963,7 +956,13 @@ async fn verify_redpill_chutes(
             .then(|| att.bound.channel_key_unproven(&tdx, &policy.chutes))
             .flatten();
         let channel_proven = binds_key && channel_key_unproven.is_none();
-        let score = redpill_chutes_score(binds_nonce, binds_key, gpu_verified, has_gpu, channel_proven);
+        let score = redpill_chutes_score(
+            binds_nonce,
+            binds_key,
+            gpu_verified,
+            has_gpu,
+            channel_proven,
+        );
         let best_score = best
             .as_ref()
             .map(|(_, key, nonce, gpu, n, _, _, unproven)| {
@@ -1128,9 +1127,12 @@ async fn verify_near_report(
     if let Some(norm) = fetched.tinfoil_norm {
         // The quote appraisal cannot prove that the connection which served the report is the
         // attested gateway.
-        let (tls_bound, tls_not_evaluated) =
-            near_gateway_tls_binding(norm.tls_cert_fingerprint.as_deref(), norm.tls_capture.as_ref());
-        let result = verify_normalized("near", Some(expected_nonce), &norm, source_url, policy).await;
+        let (tls_bound, tls_not_evaluated) = near_gateway_tls_binding(
+            norm.tls_cert_fingerprint.as_deref(),
+            norm.tls_capture.as_ref(),
+        );
+        let result =
+            verify_normalized("near", Some(expected_nonce), &norm, source_url, policy).await;
         return NearModelVerification {
             candidates: vec![NearCandidateOutcome {
                 index: 0,
@@ -1174,10 +1176,7 @@ async fn verify_near_report(
         }
     }
 
-    let backend_id = format!(
-        "near-{}-gateway",
-        fetched.model.unwrap_or_default()
-    );
+    let backend_id = format!("near-{}-gateway", fetched.model.unwrap_or_default());
     let gateway = verify_near_gateway(
         fetched.gateway.as_ref(),
         fetched.tls_capture.as_ref(),
@@ -1198,11 +1197,7 @@ const NEAR_PROVIDER_PROBE_RETRIES: u8 = 0;
 
 /// `include_tls_fingerprint=true` switches the quote's signer binding to the hash form.
 fn near_attestation_url(model: &str, nonce: &str, provider_near: bool) -> String {
-    let provider = if provider_near {
-        "&provider=near"
-    } else {
-        ""
-    };
+    let provider = if provider_near { "&provider=near" } else { "" };
     format!(
         "https://cloud-api.near.ai/v1/attestation/report?model={model}{provider}\
 &include_tls_fingerprint=true&signing_algo=ed25519&nonce={nonce}"
@@ -1472,8 +1467,8 @@ async fn fetch_and_normalize_near(
     }
     let aci = preflight_aci_report(&fetched.json, "NEAR AI", model, expected_nonce)?;
     let aci_report = aci.report;
-    let flat_response = fetched.json.get("model_attestations").is_none()
-        && fetched.json.get("quote_b64").is_some();
+    let flat_response =
+        fetched.json.get("model_attestations").is_none() && fetched.json.get("quote_b64").is_some();
     let response = if flat_response {
         serde_json::json!({"model_attestations": [&fetched.json]})
     } else {
@@ -1593,36 +1588,45 @@ fn near_candidate_normalize(
     let response_nonce = ma.request_nonce.clone().or_else(|| ma.nonce.clone());
     let nonce = require_response_nonce("NEAR AI", response_nonce, expected_nonce)?;
 
-    let (intel_quote, snp_evidence) =
-        match ma.intel_quote.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-            Some(quote) => (Some(quote.to_string()), None),
-            None => match ma.dstack_attestation.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-                Some(encoded) => match decode_dstack_attestation(encoded)? {
-                    DstackEnvelope {
-                        platform: DstackPlatform::Tdx { quote },
-                        report_data: _,
-                    } => (Some(hex::encode(quote)), None),
-                    DstackEnvelope {
-                        platform:
-                            DstackPlatform::Snp {
-                                report,
-                                cert_chain,
-                                mr_config,
-                            },
-                        report_data: stack_report_data,
-                    } => (
-                        None,
-                        Some(SnpDstackEvidence {
+    let (intel_quote, snp_evidence) = match ma
+        .intel_quote
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+    {
+        Some(quote) => (Some(quote.to_string()), None),
+        None => match ma
+            .dstack_attestation
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            Some(encoded) => match decode_dstack_attestation(encoded)? {
+                DstackEnvelope {
+                    platform: DstackPlatform::Tdx { quote },
+                    report_data: _,
+                } => (Some(hex::encode(quote)), None),
+                DstackEnvelope {
+                    platform:
+                        DstackPlatform::Snp {
                             report,
                             cert_chain,
                             mr_config,
-                            stack_report_data,
-                        }),
-                    ),
-                },
-                None => (None, None),
+                        },
+                    report_data: stack_report_data,
+                } => (
+                    None,
+                    Some(SnpDstackEvidence {
+                        report,
+                        cert_chain,
+                        mr_config,
+                        stack_report_data,
+                    }),
+                ),
             },
-        };
+            None => (None, None),
+        },
+    };
 
     Ok(NormalizedAttestation {
         chutes_response,
@@ -1654,7 +1658,9 @@ fn near_candidate_normalize(
 fn near_signer_disagreement_note(candidates: &[NearCandidateNorm]) -> Option<String> {
     let mut distinct: Vec<(&str, &str, &str)> = Vec::new();
     for candidate in candidates {
-        let Ok(norm) = &candidate.result else { continue };
+        let Ok(norm) = &candidate.result else {
+            continue;
+        };
         let identity = (
             norm.signing_algo.as_deref().unwrap_or(""),
             norm.signing_address.as_deref().unwrap_or(""),
@@ -1778,10 +1784,8 @@ async fn verify_near_gateway(
                 Err(e) => {
                     log::warn!("[near] gateway quote appraisal failed: {}", e);
                     if e.is_transient() {
-                        out.not_evaluated_reason = Some(format!(
-                            "the NEAR gateway quote was not evaluated: {}",
-                            e
-                        ));
+                        out.not_evaluated_reason =
+                            Some(format!("the NEAR gateway quote was not evaluated: {}", e));
                     } else {
                         reject(
                             &mut out,
@@ -2362,9 +2366,11 @@ async fn verify_normalized(
 
     let compose_hash_vs_tcb = match (tdx_result.as_ref(), norm.snp_evidence.as_ref()) {
         (Some(tdx), _) => verify_tcb_compose_hash(&norm.tcb_info, Some(tdx)),
-        (None, Some(evidence)) => {
-            verify_snp_compose_hash(&norm.tcb_info, evidence, dstack_host_data_bound == Some(true))
-        }
+        (None, Some(evidence)) => verify_snp_compose_hash(
+            &norm.tcb_info,
+            evidence,
+            dstack_host_data_bound == Some(true),
+        ),
         (None, None) => None,
     };
 
@@ -2393,12 +2399,11 @@ async fn verify_normalized(
                             compose_manager_quote_verified = Some(true);
                             compose_manager_same_td =
                                 Some(same_td_measurements(model_tdx, &cm_tdx));
-                            compose_manager_report_data_bound =
-                                compose_manager_report_data_binds(
-                                    &cm_tdx.report_data,
-                                    cm.actions_hash.as_deref(),
-                                    expected_nonce,
-                                );
+                            compose_manager_report_data_bound = compose_manager_report_data_binds(
+                                &cm_tdx.report_data,
+                                cm.actions_hash.as_deref(),
+                                expected_nonce,
+                            );
                         }
                         Err(e) => {
                             // A rejected appraisal still carries authenticated measurements.
@@ -2411,11 +2416,8 @@ async fn verify_normalized(
                                 provider_slug,
                                 e
                             );
-                            compose_manager_quote_verified = if e.is_transient() {
-                                None
-                            } else {
-                                Some(false)
-                            };
+                            compose_manager_quote_verified =
+                                if e.is_transient() { None } else { Some(false) };
                             if let Some(cm_tdx) = cm_tdx {
                                 compose_manager_same_td =
                                     Some(same_td_measurements(model_tdx, cm_tdx));
@@ -2448,26 +2450,23 @@ async fn verify_normalized(
         .as_ref()
         .and_then(|cm| cm.actions.as_ref()?.as_array()?.last());
 
-    let (tls_fingerprint, tls_matches, tls_endpoint, tls_binding_note) = match (
-        &tdx_result,
-        &snp_result,
-    ) {
-        (Some(tdx), _) if norm.aci_report.is_none() => legacy_tls_binding(
-            &tdx.report_data,
-            norm.tls_capture.as_ref(),
-            legacy_tls_comparison_not_applicable(provider_slug, norm),
-        ),
-        (None, Some(snp)) if norm.aci_report.is_none() => legacy_tls_binding(
-            &snp.report_data,
-            norm.tls_capture.as_ref(),
-            legacy_tls_comparison_not_applicable(provider_slug, norm),
-        ),
-        _ => (None, None, None, None),
-    };
+    let (tls_fingerprint, tls_matches, tls_endpoint, tls_binding_note) =
+        match (&tdx_result, &snp_result) {
+            (Some(tdx), _) if norm.aci_report.is_none() => legacy_tls_binding(
+                &tdx.report_data,
+                norm.tls_capture.as_ref(),
+                legacy_tls_comparison_not_applicable(provider_slug, norm),
+            ),
+            (None, Some(snp)) if norm.aci_report.is_none() => legacy_tls_binding(
+                &snp.report_data,
+                norm.tls_capture.as_ref(),
+                legacy_tls_comparison_not_applicable(provider_slug, norm),
+            ),
+            _ => (None, None, None, None),
+        };
 
     let (binds_signer, binds_nonce) = if let Some(tdx) = tdx_result.as_ref() {
-        if norm.aci_report.is_some() {
-            let report = norm.aci_report.as_ref().unwrap();
+        if let Some(report) = norm.aci_report.as_ref() {
             let signer = norm
                 .signing_public_key
                 .as_deref()
@@ -2554,19 +2553,13 @@ async fn verify_normalized(
     let mut compose_images_provenance = match active_images.as_slice() {
         [] => None,
         images => Some(
-            crate::ghattest::resolve_compose_image_provenance(
-                images,
-                &policy.image_provenance,
-            )
-            .await,
+            crate::ghattest::resolve_compose_image_provenance(images, &policy.image_provenance)
+                .await,
         ),
     };
     let mut unpinned_entries = base_compose_uncovered_entries(base_compose.as_ref());
     let mut unpinned: Vec<(String, Vec<String>)> = Vec::new();
-    for file in compose_files
-        .iter()
-        .flat_map(|replay| replay.files.iter())
-    {
+    for file in compose_files.iter().flat_map(|replay| replay.files.iter()) {
         let version = format!("{} at {}", file.file, file.commit);
         for service in &file.unpinned_services {
             match unpinned.iter_mut().find(|(name, _)| name == service) {
@@ -2598,8 +2591,9 @@ async fn verify_normalized(
             .map(|report| report.images)
             .unwrap_or_default();
         images.extend(unpinned_entries);
-        compose_images_provenance =
-            Some(crate::ghattest::ComposeImagesProvenance::from_images(images));
+        compose_images_provenance = Some(crate::ghattest::ComposeImagesProvenance::from_images(
+            images,
+        ));
     }
 
     // A draft ACI keyset is not bound to the quote, so its signing public key is not reported.
@@ -2715,14 +2709,20 @@ fn credited_signing_key(
     // however the report labels itself.
     let credited = if provider_slug == "redpill" {
         binds_signer == Some(true)
-            && norm.signing_algo.as_deref().is_some_and(|algo| algo.eq_ignore_ascii_case("ecdsa"))
+            && norm
+                .signing_algo
+                .as_deref()
+                .is_some_and(|algo| algo.eq_ignore_ascii_case("ecdsa"))
     } else {
         !(venice_relays_gateway(provider_slug, norm)
             || norm.quotes_gateway
             || norm.aci_keyset_uncredited_reason.is_some())
     };
     let padded_address = |key: &String| {
-        !norm.signing_algo.as_deref().is_some_and(|algo| algo.eq_ignore_ascii_case("ecdsa"))
+        !norm
+            .signing_algo
+            .as_deref()
+            .is_some_and(|algo| algo.eq_ignore_ascii_case("ecdsa"))
             && hex::decode(key.trim().trim_start_matches("0x"))
                 .is_ok_and(|key| key.len() == 32 && key[20..].iter().all(|byte| *byte == 0))
     };
@@ -2734,7 +2734,10 @@ fn credited_signing_key(
 /// Venice's `-p` models are served through another operator's gateway.
 fn venice_relays_gateway(provider_slug: &str, norm: &NormalizedAttestation) -> bool {
     provider_slug == "venice"
-        && norm.model_name.as_deref().is_some_and(|model| model.ends_with("-p"))
+        && norm
+            .model_name
+            .as_deref()
+            .is_some_and(|model| model.ends_with("-p"))
 }
 
 fn nvidia_expected_nonce<'a>(expected_nonce: Option<&'a str>, response_nonce: &'a str) -> &'a str {
@@ -2830,8 +2833,7 @@ fn near_report_data_binding_checks(
     let nonce_match = expected_nonce
         .filter(|expected| !expected.is_empty())
         .map(|expected| {
-            report_data.len() >= 128
-                && report_data[64..128].eq_ignore_ascii_case(expected)
+            report_data.len() >= 128 && report_data[64..128].eq_ignore_ascii_case(expected)
         });
 
     let signer_match = (|| {
@@ -2869,7 +2871,7 @@ fn decode_near_hex(value: &str) -> Option<Vec<u8>> {
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
         .unwrap_or(trimmed);
-    if stripped.is_empty() || stripped.len() % 2 != 0 {
+    if stripped.is_empty() || !stripped.len().is_multiple_of(2) {
         return None;
     }
     hex::decode(stripped).ok()
@@ -2913,10 +2915,7 @@ pub fn signing_key_matches_address(
     }
 }
 
-fn signer_key_binding(
-    norm: &NormalizedAttestation,
-    report_signer: Option<bool>,
-) -> Option<bool> {
+fn signer_key_binding(norm: &NormalizedAttestation, report_signer: Option<bool>) -> Option<bool> {
     if norm.tinfoil_router.is_some() || norm.signing_public_key.is_none() {
         return report_signer;
     }
@@ -3093,9 +3092,7 @@ pub struct ComposeFilesReplay {
 
 /// `compose_stage` adds a required version without replacing the running one. Apart from the
 /// two known no-op kinds, an entry that cannot be replayed marks the log incomplete.
-pub(crate) fn replay_compose_actions(
-    actions: Option<&serde_json::Value>,
-) -> ComposeFilesReplay {
+pub(crate) fn replay_compose_actions(actions: Option<&serde_json::Value>) -> ComposeFilesReplay {
     let mut files: std::collections::BTreeMap<String, FileReplay> =
         std::collections::BTreeMap::new();
     let mut file_order: Vec<String> = Vec::new();
@@ -3165,12 +3162,10 @@ pub(crate) fn replay_compose_actions(
                 .and_then(|s| s.as_str())
                 .map(str::to_string),
         };
-        let state = files
-            .entry(file.to_string())
-            .or_insert_with(|| {
-                file_order.push(file.to_string());
-                FileReplay::default()
-            });
+        let state = files.entry(file.to_string()).or_insert_with(|| {
+            file_order.push(file.to_string());
+            FileReplay::default()
+        });
         match action {
             "compose_up" => {
                 let replay = ServiceReplay {
@@ -3263,9 +3258,8 @@ pub(crate) fn replay_compose_actions(
         }
     }
     if incomplete_reason.is_none() && active_files.is_empty() {
-        incomplete_reason = Some(
-            "no active compose file was identified from the actions log".to_string(),
-        );
+        incomplete_reason =
+            Some("no active compose file was identified from the actions log".to_string());
     }
     ComposeFilesReplay {
         complete: incomplete_reason.is_none(),
@@ -3333,10 +3327,9 @@ impl ComposeFileFetch for GithubComposeFiles {
                 response.status()
             ));
         }
-        let body =
-            crate::evidence::bounded_response_body(response, MAX_COMPOSE_FILE_BYTES)
-                .await
-                .map_err(|e| format!("compose file body read failed: {e}"))?;
+        let body = crate::evidence::bounded_response_body(response, MAX_COMPOSE_FILE_BYTES)
+            .await
+            .map_err(|e| format!("compose file body read failed: {e}"))?;
         if let Ok(mut cache) = COMPOSE_FILE_CACHE.lock() {
             if cache.len() >= 64 {
                 cache.clear();
@@ -3347,9 +3340,10 @@ impl ComposeFileFetch for GithubComposeFiles {
     }
 }
 
-static COMPOSE_FILE_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(String, String, String), Vec<u8>>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+type ComposeFileCache =
+    std::sync::Mutex<std::collections::HashMap<(String, String, String), Vec<u8>>>;
+static COMPOSE_FILE_CACHE: std::sync::LazyLock<ComposeFileCache> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 async fn resolve_active_compose_files(
     files: Vec<ActiveComposeFile>,
@@ -3430,9 +3424,8 @@ pub(crate) async fn resolve_compose_files_with(
             },
             Some(Err(reason)) => f.reason = Some(reason.clone()),
             None => {
-                f.reason = Some(
-                    "compose file was not resolved before the resolve bound".to_string(),
-                )
+                f.reason =
+                    Some("compose file was not resolved before the resolve bound".to_string())
             }
         }
     }
@@ -3450,8 +3443,7 @@ pub(crate) fn verify_compose_file_bytes(
             "compose file bytes hash to {digest}, not the recorded {expected_sha256}"
         ));
     }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "compose file is not UTF-8".to_string())?;
+    let text = std::str::from_utf8(bytes).map_err(|_| "compose file is not UTF-8".to_string())?;
     let services = compose_service_images(text)?;
     Ok(split_pinned_services(services))
 }
@@ -3499,19 +3491,23 @@ fn resolve_service_merges(document: &mut serde_norway::Value) -> Result<(), Stri
 
 /// Unparseable YAML, no services, no `image:` key, or a top-level include/extends is an error:
 /// an evidence gap must not read as an empty image set.
-fn compose_service_images(
-    text: &str,
-) -> Result<Vec<(String, Option<String>)>, String> {
+fn compose_service_images(text: &str) -> Result<Vec<(String, Option<String>)>, String> {
     // Our parser drops binary tags, while compose decodes them: a key could
     // then read differently here than where it runs.
     let escaped_tag = text.split('!').skip(1).any(|rest| {
-        rest.split_whitespace().next().is_some_and(|tag| tag.contains('%'))
+        rest.split_whitespace()
+            .next()
+            .is_some_and(|tag| tag.contains('%'))
     });
-    if escaped_tag || ["!!binary", "2002:", "%TAG"].iter().any(|tag| text.contains(tag)) {
+    if escaped_tag
+        || ["!!binary", "2002:", "%TAG"]
+            .iter()
+            .any(|tag| text.contains(tag))
+    {
         return Err("compose file uses YAML tags this check does not decode".to_string());
     }
-    let mut document: serde_norway::Value = serde_norway::from_str(text)
-        .map_err(|e| format!("compose file does not parse: {e}"))?;
+    let mut document: serde_norway::Value =
+        serde_norway::from_str(text).map_err(|e| format!("compose file does not parse: {e}"))?;
     resolve_service_merges(&mut document)?;
     let serde_norway::Value::Mapping(top) = &document else {
         return Err("compose file has no services map".to_string());
@@ -3520,9 +3516,7 @@ fn compose_service_images(
         .iter()
         .any(|(key, _)| matches!(key.as_str(), Some("include" | "extends")))
     {
-        return Err(
-            "compose file delegates to another document (include/extends)".to_string()
-        );
+        return Err("compose file delegates to another document (include/extends)".to_string());
     }
     let services = top
         .iter()
@@ -3606,16 +3600,12 @@ pub(crate) struct BaseComposeDetails {
     pub parse_error: Option<String>,
 }
 
-fn split_pinned_services(
-    services: Vec<(String, Option<String>)>,
-) -> (Vec<String>, Vec<String>) {
+fn split_pinned_services(services: Vec<(String, Option<String>)>) -> (Vec<String>, Vec<String>) {
     let mut images = Vec::new();
     let mut unpinned = Vec::new();
     for (service, image) in services {
         match image {
-            Some(image)
-                if crate::registry::parse_image_digest_ref(&image).is_ok() =>
-            {
+            Some(image) if crate::registry::parse_image_digest_ref(&image).is_ok() => {
                 images.push(image)
             }
             _ => unpinned.push(service),
@@ -3941,9 +3931,7 @@ pub mod test_util {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::test_util::{
-        aci_schema_gap_errors, captured_venice_aci_draft, serve_json_once,
-    };
+    use super::test_util::{aci_schema_gap_errors, captured_venice_aci_draft, serve_json_once};
     use super::*;
 
     #[test]
@@ -4118,7 +4106,9 @@ pub(crate) mod tests {
             "wrong-pubkey",
             &legacy
         ));
-        assert!(!redpill_chutes_report_data_binds(&tdx, "", e2e_pubkey, &legacy));
+        assert!(!redpill_chutes_report_data_binds(
+            &tdx, "", e2e_pubkey, &legacy
+        ));
     }
 
     #[test]
@@ -4251,7 +4241,6 @@ pub(crate) mod tests {
         assert_eq!(verify_tcb_compose_hash(&None, Some(&tdx)), None);
     }
 
-
     fn serve_json_once_capturing_request(
         body: serde_json::Value,
     ) -> (std::net::SocketAddr, std::sync::mpsc::Receiver<String>) {
@@ -4279,10 +4268,8 @@ pub(crate) mod tests {
     }
 
     fn near_tls_binding_fixture() -> serde_json::Value {
-        serde_json::from_str(include_str!("../tests/fixtures/near/near-tls-binding.json"))
-            .unwrap()
+        serde_json::from_str(include_str!("../tests/fixtures/near/near-tls-binding.json")).unwrap()
     }
-
 
     #[tokio::test]
     async fn venice_aci_draft_with_legacy_quote_falls_back_to_legacy_appraisal() {
@@ -4304,10 +4291,16 @@ pub(crate) mod tests {
         assert_eq!(norm.nonce, nonce);
         let reason = norm.aci_keyset_uncredited_reason.as_deref().unwrap();
         assert!(reason.contains("workload were not verified"), "{reason}");
-        assert!(norm.quotes_gateway, "the report describes itself as an aggregator");
+        assert!(
+            norm.quotes_gateway,
+            "the report describes itself as an aggregator"
+        );
 
         assert_eq!(signer_key_binding(&norm, Some(true)), Some(true));
-        assert_eq!(credited_signing_key("redpill", &norm, Some(true)), norm.signing_public_key);
+        assert_eq!(
+            credited_signing_key("redpill", &norm, Some(true)),
+            norm.signing_public_key
+        );
         assert_eq!(credited_signing_key("redpill", &norm, None), None);
         assert_eq!(credited_signing_key("venice", &norm, Some(true)), None);
         let mut norm = norm;
@@ -4398,10 +4391,12 @@ pub(crate) mod tests {
             "the empty intel_quote must not reach the TDX decoder anymore"
         );
         let evidence = norm.snp_evidence.as_ref().expect("SEV-SNP evidence");
-        let envelope =
-            decode_dstack_attestation(&raw["model_attestations"][0]["dstack_attestation"]
-                .as_str().unwrap())
-            .unwrap();
+        let envelope = decode_dstack_attestation(
+            raw["model_attestations"][0]["dstack_attestation"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         let DstackPlatform::Snp {
             report,
             cert_chain,
@@ -4419,14 +4414,15 @@ pub(crate) mod tests {
         );
         let expected = format!(
             "{}{}",
-            raw["model_attestations"][0]["signing_address"].as_str().unwrap(),
+            raw["model_attestations"][0]["signing_address"]
+                .as_str()
+                .unwrap(),
             nonce
         );
         assert_eq!(hex::encode(evidence.stack_report_data), expected);
 
         let mut broken = raw.clone();
-        broken["model_attestations"][0]["dstack_attestation"] =
-            serde_json::json!("0003zz");
+        broken["model_attestations"][0]["dstack_attestation"] = serde_json::json!("0003zz");
         let addr = serve_json_once(broken);
         let error = fetch_and_normalize_near(
             model,
@@ -4533,7 +4529,10 @@ pub(crate) mod tests {
 
         let decoded = decode_dstack_attestation(&hex::encode(&envelope))
             .expect("the TDX-platform envelope decodes");
-        let DstackPlatform::Tdx { quote: decoded_quote } = decoded.platform else {
+        let DstackPlatform::Tdx {
+            quote: decoded_quote,
+        } = decoded.platform
+        else {
             panic!("expected the TDX platform")
         };
         assert_eq!(decoded_quote, quote);
@@ -4550,13 +4549,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn fixture_snp_parts() -> (
-        Vec<u8>,
-        Vec<Vec<u8>>,
-        String,
-        [u8; 64],
-        serde_json::Value,
-    ) {
+    fn fixture_snp_parts() -> (Vec<u8>, Vec<Vec<u8>>, String, [u8; 64], serde_json::Value) {
         let raw: serde_json::Value = serde_json::from_str(include_str!(
             "../tests/fixtures/near/near-deepseek-v4-1-flash-1214-snp.json"
         ))
@@ -4580,10 +4573,7 @@ pub(crate) mod tests {
         let (report, _chain, mr_config, stack_report_data, raw) = fixture_snp_parts();
         let parsed = crate::snp::parse_report(&report).unwrap();
         assert_eq!(parsed.report_data[..], stack_report_data[..]);
-        assert_eq!(
-            dstack_expected_host_data(&mr_config),
-            parsed.host_data[..]
-        );
+        assert_eq!(dstack_expected_host_data(&mr_config), parsed.host_data[..]);
         let ma = &raw["model_attestations"][0];
         let (signer, nonce) = near_report_data_binding_checks(
             &hex::encode(parsed.report_data),
@@ -4617,8 +4607,7 @@ pub(crate) mod tests {
             dstack_expected_host_data(&tampered_config),
             parsed.host_data[..]
         );
-        let rebuilt =
-            encode_dstack_envelope(&report, &chain, &tampered_config, &stack_report_data);
+        let rebuilt = encode_dstack_envelope(&report, &chain, &tampered_config, &stack_report_data);
         let decoded = decode_dstack_attestation(&rebuilt).unwrap();
         let DstackPlatform::Snp {
             mr_config: decoded_config,
@@ -4652,8 +4641,7 @@ pub(crate) mod tests {
             Some(true)
         );
         let mut tampered = tcb_info.clone();
-        let mut compose =
-            tampered["app_compose"].as_str().unwrap().to_string();
+        let mut compose = tampered["app_compose"].as_str().unwrap().to_string();
         compose.push(' ');
         tampered["app_compose"] = serde_json::json!(compose);
         assert_eq!(
@@ -4688,18 +4676,22 @@ pub(crate) mod tests {
     #[test]
     fn dstack_envelope_rejects_structural_violations() {
         let (report, chain, mr_config, stack_report_data, _raw) = fixture_snp_parts();
-        let good =
-            encode_dstack_envelope(&report, &chain, &mr_config, &stack_report_data);
+        let good = encode_dstack_envelope(&report, &chain, &mr_config, &stack_report_data);
         decode_dstack_attestation(&good).expect("the rebuilt envelope decodes");
 
         let trailing = format!("{good}00");
-        let err = decode_dstack_attestation(&trailing).unwrap_err().to_string();
+        let err = decode_dstack_attestation(&trailing)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("trailing"), "{err}");
 
         let mut unknown = good.clone();
         unknown.replace_range(2..4, "02");
         let err = decode_dstack_attestation(&unknown).unwrap_err().to_string();
-        assert!(err.contains("unsupported dstack SCALE platform tag 2"), "{err}");
+        assert!(
+            err.contains("unsupported dstack SCALE platform tag 2"),
+            "{err}"
+        );
 
         let msgpack = format!("83{}", &good[2..]);
         let err = decode_dstack_attestation(&msgpack).unwrap_err().to_string();
@@ -4718,7 +4710,10 @@ pub(crate) mod tests {
         ))
         .unwrap_err()
         .to_string();
-        assert!(err.contains("unsupported dstack SNP report version 4"), "{err}");
+        assert!(
+            err.contains("unsupported dstack SNP report version 4"),
+            "{err}"
+        );
 
         let mut vmpl_report = report.clone();
         vmpl_report[0x30] = 2;
@@ -4859,8 +4854,7 @@ pub(crate) mod tests {
             .unwrap()
             .to_string();
         let addr = serve_json_once(raw.clone());
-        let report =
-            fetch_and_normalize_near(
+        let report = fetch_and_normalize_near(
             model,
             &format!("http://{addr}/attestation"),
             &nonce,
@@ -4868,8 +4862,8 @@ pub(crate) mod tests {
             &[],
             VENICE_RETRY_LIMIT,
         )
-                .await
-                .expect("tinfoil-backed model normalizes through the gateway attestation");
+        .await
+        .expect("tinfoil-backed model normalizes through the gateway attestation");
         let norm = report.tinfoil_norm.as_ref().expect("tinfoil path");
         assert!(report.candidates.is_empty(), "no candidate path");
         assert!(norm.intel_quote.is_some(), "gateway quote is appraised");
@@ -5015,18 +5009,17 @@ pub(crate) mod tests {
             .map(|_| ())
             .unwrap_err();
         let address = serve_json_once(nested);
-        let near =
-            fetch_and_normalize_near(
-                model,
-                &format!("http://{address}/attestation"),
-                nonce,
-                None,
-                &[],
-                VENICE_RETRY_LIMIT,
-            )
-                .await
-                .map(|_| ())
-                .unwrap_err();
+        let near = fetch_and_normalize_near(
+            model,
+            &format!("http://{address}/attestation"),
+            nonce,
+            None,
+            &[],
+            VENICE_RETRY_LIMIT,
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
         for error in [venice, redpill_flat, redpill_nested, near] {
             assert!(
                 matches!(error, VerifyError::EvidenceIncomplete { .. }),
@@ -5062,18 +5055,17 @@ pub(crate) mod tests {
             .map(|_| ())
             .unwrap_err();
         let address = serve_json_once(nested);
-        let near =
-            fetch_and_normalize_near(
-                model,
-                &format!("http://{address}/attestation"),
-                nonce,
-                None,
-                &[],
-                VENICE_RETRY_LIMIT,
-            )
-                .await
-                .map(|_| ())
-                .unwrap_err();
+        let near = fetch_and_normalize_near(
+            model,
+            &format!("http://{address}/attestation"),
+            nonce,
+            None,
+            &[],
+            VENICE_RETRY_LIMIT,
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
         for error in [venice, redpill_flat, redpill_nested, near] {
             assert!(
                 matches!(error, VerifyError::NonceMismatch { .. }),
@@ -5193,8 +5185,6 @@ pub(crate) mod tests {
         }
     }
 
-
-
     #[test]
     fn aci_quote_schema_gaps_are_incomplete_before_crypto() {
         let (report, _, _) = crate::aci::test_util::fixture("nonce");
@@ -5263,16 +5253,10 @@ pub(crate) mod tests {
                 "quote_b64": "AQID", "e2e_pubkey": "key", "gpu_evidence": []}]
         }));
         let url = format!("http://{addr}/v1/attestation/report");
-        let report = fetch_and_normalize_near(
-                "near-model",
-                &url,
-                &nonce,
-                None,
-                &[],
-                VENICE_RETRY_LIMIT,
-            )
-            .await
-            .unwrap();
+        let report =
+            fetch_and_normalize_near("near-model", &url, &nonce, None, &[], VENICE_RETRY_LIMIT)
+                .await
+                .unwrap();
         assert_eq!(report.candidates.len(), 1, "one chutes-format candidate");
         let norm = report
             .candidates
@@ -5419,16 +5403,10 @@ pub(crate) mod tests {
             }]
         }));
         let url = format!("http://127.0.0.1:{}/v1/attestation/report", addr.port());
-        let report = fetch_and_normalize_near(
-            "qwen/qwen3",
-            &url,
-            &nonce,
-            None,
-            &[],
-            VENICE_RETRY_LIMIT,
-        )
-        .await
-        .expect("the report fetches; the rejection belongs to the candidate");
+        let report =
+            fetch_and_normalize_near("qwen/qwen3", &url, &nonce, None, &[], VENICE_RETRY_LIMIT)
+                .await
+                .expect("the report fetches; the rejection belongs to the candidate");
         let error = report
             .candidates
             .first()
@@ -5460,8 +5438,11 @@ pub(crate) mod tests {
         let (addr, rx) = serve_json_once_capturing_request(serde_json::json!({
             "model_attestations": [{"model_name": "near-model", "nonce": nonce}]
         }));
-        let url = near_attestation_url("near-model", &nonce, true)
-            .replacen("https://cloud-api.near.ai", &format!("http://{addr}"), 1);
+        let url = near_attestation_url("near-model", &nonce, true).replacen(
+            "https://cloud-api.near.ai",
+            &format!("http://{addr}"),
+            1,
+        );
         let _report = fetch_and_normalize_near(
             "near-model",
             &url,
@@ -5500,8 +5481,13 @@ pub(crate) mod tests {
             );
             assert_eq!(signer, Some(true), "{scope} signer");
             assert_eq!(nonce_match, Some(true), "{scope} nonce");
-            let fingerprint =
-                format!("0x{}", report["tls_cert_fingerprint"].as_str().unwrap().to_uppercase());
+            let fingerprint = format!(
+                "0x{}",
+                report["tls_cert_fingerprint"]
+                    .as_str()
+                    .unwrap()
+                    .to_uppercase()
+            );
             let (signer, _) = near_report_data_binding_checks(
                 report["report_data"].as_str().unwrap(),
                 Some(report["signing_algo"].as_str().unwrap()),
@@ -5624,8 +5610,13 @@ pub(crate) mod tests {
             );
             assert_eq!(signer, None, "{bad}");
         }
-        let (signer, _) =
-            near_report_data_binding_checks(report_data, algo, None, Some(fingerprint), Some(nonce));
+        let (signer, _) = near_report_data_binding_checks(
+            report_data,
+            algo,
+            None,
+            Some(fingerprint),
+            Some(nonce),
+        );
         assert_eq!(signer, None);
     }
 
@@ -5711,21 +5702,12 @@ pub(crate) mod tests {
         });
         let addr = serve_json_once(report);
         let url = format!("http://{addr}/v1/attestation/report");
-        let fetched = fetch_and_normalize_near(
-            "near-model",
-            &url,
-            &nonce,
-            None,
-            &[],
-            VENICE_RETRY_LIMIT,
-        )
-        .await
-        .unwrap();
+        let fetched =
+            fetch_and_normalize_near("near-model", &url, &nonce, None, &[], VENICE_RETRY_LIMIT)
+                .await
+                .unwrap();
         assert_eq!(fetched.candidates.len(), 2);
-        assert_eq!(
-            fetched.candidates[1].instance_id.as_deref(),
-            Some("inst-1")
-        );
+        assert_eq!(fetched.candidates[1].instance_id.as_deref(), Some("inst-1"));
 
         let verification = verify_near_report(fetched, &nonce, &url, &Policy::default()).await;
         assert_eq!(verification.candidates.len(), 2);
@@ -5744,7 +5726,10 @@ pub(crate) mod tests {
             verification.candidates[1].instance_id.as_deref(),
             Some("inst-1")
         );
-        let gateway = verification.gateway.as_ref().expect("gateway verification ran");
+        let gateway = verification
+            .gateway
+            .as_ref()
+            .expect("gateway verification ran");
         assert_eq!(gateway.quote_verified, None);
         assert!(gateway.not_evaluated_reason.is_some());
         assert_eq!(gateway.tls_bound, None);
@@ -5761,22 +5746,15 @@ pub(crate) mod tests {
         });
         let addr = serve_json_once(report);
         let url = format!("http://{addr}/v1/attestation/report");
-        let fetched = fetch_and_normalize_near(
-            "near-model",
-            &url,
-            &nonce,
-            None,
-            &[],
-            VENICE_RETRY_LIMIT,
-        )
-        .await
-        .unwrap();
+        let fetched =
+            fetch_and_normalize_near("near-model", &url, &nonce, None, &[], VENICE_RETRY_LIMIT)
+                .await
+                .unwrap();
         assert!(fetched.candidates[0].result.is_ok());
         let error = fetched.candidates[1]
             .result
             .as_ref()
-            .err()
-            .expect("candidate 1's nonce mismatch is its own failure");
+            .expect_err("candidate 1's nonce mismatch is its own failure");
         assert!(
             matches!(error, VerifyError::NonceMismatch { .. }),
             "{error}"
@@ -5784,8 +5762,7 @@ pub(crate) mod tests {
     }
 
     /// Public signer keys captured from a live NEAR attestation report (z-ai/glm-5.3-flash).
-    const NEAR_SIGNER_KEYS: &str =
-        include_str!("../tests/fixtures/near/near-signer-keys.json");
+    const NEAR_SIGNER_KEYS: &str = include_str!("../tests/fixtures/near/near-signer-keys.json");
 
     fn near_signer_pair(algo: &str) -> (String, String) {
         let keys: serde_json::Value = serde_json::from_str(NEAR_SIGNER_KEYS).unwrap();
@@ -5837,12 +5814,7 @@ pub(crate) mod tests {
     #[test]
     fn near_ecdsa_signing_key_mismatch_is_a_proven_failure() {
         let identity = k256::ecdsa::SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
-        let substituted = hex::encode(
-            identity
-                .verifying_key()
-                .to_sec1_point(false)
-                .as_bytes(),
-        );
+        let substituted = hex::encode(identity.verifying_key().to_sec1_point(false).as_bytes());
         let (_, live_address) = near_signer_pair("ecdsa");
         assert_eq!(
             signing_key_matches_address(Some("ecdsa"), Some(&substituted), Some(&live_address)),
@@ -5857,7 +5829,10 @@ pub(crate) mod tests {
             signing_key_matches_address(Some("rsa"), Some(&key), Some(&address)),
             None
         );
-        assert_eq!(signing_key_matches_address(None, Some(&key), Some(&address)), None);
+        assert_eq!(
+            signing_key_matches_address(None, Some(&key), Some(&address)),
+            None
+        );
         assert_eq!(
             signing_key_matches_address(Some("ed25519"), Some("zz"), Some(&address)),
             None
@@ -5866,8 +5841,14 @@ pub(crate) mod tests {
             signing_key_matches_address(Some("ed25519"), Some("abc"), Some(&address)),
             None
         );
-        assert_eq!(signing_key_matches_address(Some("ed25519"), None, Some(&address)), None);
-        assert_eq!(signing_key_matches_address(Some("ed25519"), Some(&key), None), None);
+        assert_eq!(
+            signing_key_matches_address(Some("ed25519"), None, Some(&address)),
+            None
+        );
+        assert_eq!(
+            signing_key_matches_address(Some("ed25519"), Some(&key), None),
+            None
+        );
         let garbage = "00".repeat(64);
         let (_, ecdsa_address) = near_signer_pair("ecdsa");
         assert_eq!(
@@ -5892,7 +5873,8 @@ pub(crate) mod tests {
             Some(true)
         );
         assert_eq!(
-            signer_key_binding(&near_norm(Some("ed25519"), Some(&"11".repeat(32))),
+            signer_key_binding(
+                &near_norm(Some("ed25519"), Some(&"11".repeat(32))),
                 Some(true)
             ),
             Some(false)
@@ -5905,7 +5887,10 @@ pub(crate) mod tests {
             signer_key_binding(&near_norm(None, Some(&key)), Some(false)),
             Some(false)
         );
-        assert_eq!(signer_key_binding(&near_norm(Some("ed25519"), None), Some(true)), Some(true));
+        assert_eq!(
+            signer_key_binding(&near_norm(Some("ed25519"), None), Some(true)),
+            Some(true)
+        );
     }
 
     fn near_norm_base() -> NormalizedAttestation {
@@ -6062,7 +6047,6 @@ pub(crate) mod tests {
         assert_eq!(verify_compose_hash(&Some(cm)), Some(false));
     }
 
-
     #[test]
     fn compose_manager_report_data_binds_actions_hash_and_nonce() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -6126,11 +6110,7 @@ pub(crate) mod tests {
             None
         );
         assert_eq!(
-            compose_manager_report_data_binds(
-                &"00".repeat(64),
-                Some(&"00".repeat(32)),
-                Some("")
-            ),
+            compose_manager_report_data_binds(&"00".repeat(64), Some(&"00".repeat(32)), Some("")),
             None
         );
     }
@@ -6158,7 +6138,8 @@ pub(crate) mod tests {
             serde_json::from_value(fixture["model_tdx"].clone()).unwrap();
         let cm: crate::tdx::TdxVerificationResult =
             serde_json::from_value(fixture["compose_manager_tdx"].clone()).unwrap();
-        let mutations: [(&str, fn(&mut crate::tdx::TdxVerificationResult)); 3] = [
+        type TdxMutation = fn(&mut crate::tdx::TdxVerificationResult);
+        let mutations: [(&str, TdxMutation); 3] = [
             ("mr_td", |t| t.mr_td = "00".repeat(48)),
             ("rtmr2", |t| t.rtmr2 = "00".repeat(48)),
             ("mr_config_id", |t| t.mr_config_id = "00".repeat(48)),
@@ -6188,19 +6169,20 @@ pub(crate) mod tests {
             .unwrap();
             let value = serde_json::to_value(result).unwrap();
             assert!(value["compose_manager_quote_verified"].is_null(), "{resp}");
-            assert!(value["compose_manager_report_data_bound"].is_null(), "{resp}");
+            assert!(
+                value["compose_manager_report_data_bound"].is_null(),
+                "{resp}"
+            );
             assert!(value["compose_manager_same_td"].is_null(), "{resp}");
         }
     }
 
     /// Compose-manager actions log recorded on a live NEAR check.
-    const NEAR_ACTIONS: &str =
-        include_str!("../tests/fixtures/near/compose-manager-actions.json");
+    const NEAR_ACTIONS: &str = include_str!("../tests/fixtures/near/compose-manager-actions.json");
 
     /// Excerpt of the live `prod/pack-small-models.yaml`, keeping one service per image.
-    const COMPOSE_FILE_EXCERPT: &str = include_str!(
-        "../tests/fixtures/near/compose-prod-pack-small-models-excerpt.yaml"
-    );
+    const COMPOSE_FILE_EXCERPT: &str =
+        include_str!("../tests/fixtures/near/compose-prod-pack-small-models-excerpt.yaml");
 
     #[test]
     fn live_actions_log_replays_incomplete_with_every_active_version() {
@@ -6222,10 +6204,9 @@ pub(crate) mod tests {
             "054aa2b921fba7b644258941efe9dcacb5038a5e",
         ] {
             assert!(
-                versions
-                    .iter()
-                    .any(|(file, c)| *file == "prod/pack-small-models.yaml"
-                        && c.starts_with(commit)),
+                versions.iter().any(
+                    |(file, c)| *file == "prod/pack-small-models.yaml" && c.starts_with(commit)
+                ),
                 "commit {commit} still serves a running or staged service: {versions:?}"
             );
         }
@@ -6288,11 +6269,7 @@ pub(crate) mod tests {
         ]);
         let replay = replay_compose_actions(Some(&actions));
         assert!(replay.complete);
-        let versions: Vec<&str> = replay
-            .files
-            .iter()
-            .map(|f| f.commit.as_str())
-            .collect();
+        let versions: Vec<&str> = replay.files.iter().map(|f| f.commit.as_str()).collect();
         assert_eq!(versions.len(), 2);
         assert!(versions.contains(&running.as_str()));
         assert!(versions.contains(&staged.as_str()));
@@ -6397,7 +6374,6 @@ pub(crate) mod tests {
         assert!(replay.complete);
         assert_eq!(replay.files.len(), 1);
     }
-
 
     #[test]
     fn malformed_services_list_is_incomplete_not_unscoped() {
@@ -6564,7 +6540,7 @@ pub(crate) mod tests {
              build: .\n  other:\n    image: {pinned}\n"
         ));
         assert_eq!(reset.unpinned_services, ["app"]);
-        assert_eq!(reset.images, [pinned.clone()]);
+        assert_eq!(reset.images, vec![pinned.clone()]);
         let tagged = format!(
             "x-base: &base\n  image: {pinned}\nservices:\n  app:\n    <<: *base\n    \
              TAGGED: org/app:latest\n"
@@ -6577,7 +6553,7 @@ pub(crate) mod tests {
         let replaced = base_compose_details(&format!(
             "services:\n  app:\n    image: !override {pinned}\n"
         ));
-        assert_eq!(replaced.images, [pinned.clone()]);
+        assert_eq!(replaced.images, vec![pinned.clone()]);
         assert!(replaced.parse_error.is_none());
         let data = base_compose_details(&format!(
             "x-note:\n  \"<<\": left shift\nservices:\n  app:\n    image: {pinned}\n"
@@ -6623,18 +6599,15 @@ pub(crate) mod tests {
         assert!(base.parse_error.is_some());
         let entries = base_compose_uncovered_entries(Some(&base));
         assert!(entries.iter().any(|e| {
-            e.image == "base docker_compose_file"
-                && e.basis.is_none()
-                && e.reason.is_some()
+            e.image == "base docker_compose_file" && e.basis.is_none() && e.reason.is_some()
         }));
     }
 
     #[test]
     fn compose_file_must_hash_to_the_recorded_sha256() {
         let good = hex::encode(sha2::Sha256::digest(COMPOSE_FILE_EXCERPT.as_bytes()));
-        let (images, unpinned) =
-            verify_compose_file_bytes(COMPOSE_FILE_EXCERPT.as_bytes(), &good)
-                .expect("matching bytes verify");
+        let (images, unpinned) = verify_compose_file_bytes(COMPOSE_FILE_EXCERPT.as_bytes(), &good)
+            .expect("matching bytes verify");
         assert!(images.contains(&"docker.io/nearaidev/sglang@sha256:2321e3c217f0757fe285187d28553183f051b8d1ceccb0deb6a7459c43ed3a45".to_string()));
         assert_eq!(images.len(), 12);
         assert_eq!(unpinned, vec!["privacy-filter".to_string()]);
@@ -6728,7 +6701,10 @@ pub(crate) mod tests {
         assert_eq!(fetcher.calls.get(), 1, "fetched once per (commit, file)");
         assert!(files.iter().all(|f| f.verified));
         assert!(files[0].images.iter().any(|i| i.contains("nearaidev/vllm")));
-        assert_eq!(files[0].unpinned_services, vec!["privacy-filter".to_string()]);
+        assert_eq!(
+            files[0].unpinned_services,
+            vec!["privacy-filter".to_string()]
+        );
 
         for (commit_or_file, field) in [("not-a-commit", "commit"), ("../outside.yaml", "file")] {
             let mut bad = required_version(&commit, Some(sha.clone()));
@@ -6738,10 +6714,15 @@ pub(crate) mod tests {
                 bad.file = commit_or_file.to_string();
             }
             let calls_before = fetcher.calls.get();
-            let files = resolve_compose_files_with(vec![bad], &fetcher, Duration::from_secs(30)).await;
+            let files =
+                resolve_compose_files_with(vec![bad], &fetcher, Duration::from_secs(30)).await;
             assert!(!files[0].verified);
             assert!(files[0].reason.is_some());
-            assert_eq!(fetcher.calls.get(), calls_before, "{field} is never fetched");
+            assert_eq!(
+                fetcher.calls.get(),
+                calls_before,
+                "{field} is never fetched"
+            );
         }
 
         let failing = StubComposeFetch {
@@ -6749,9 +6730,12 @@ pub(crate) mod tests {
             bytes: Vec::new(),
             fail: true,
         };
-        let files =
-            resolve_compose_files_with(vec![required_version(&commit, Some(sha))], &failing, Duration::from_secs(30))
-                .await;
+        let files = resolve_compose_files_with(
+            vec![required_version(&commit, Some(sha))],
+            &failing,
+            Duration::from_secs(30),
+        )
+        .await;
         assert!(!files[0].verified);
         assert!(files[0].reason.is_some());
     }

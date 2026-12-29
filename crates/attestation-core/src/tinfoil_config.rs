@@ -212,7 +212,9 @@ pub fn appraise_deployment(config: &DeploymentConfig, cmdline: &str) -> Vec<Find
     controls.sort_unstable();
     controls.dedup();
     if !controls.is_empty() {
-        findings.push(Finding::ControlKeys(controls.into_iter().map(str::to_owned).collect()));
+        findings.push(Finding::ControlKeys(
+            controls.into_iter().map(str::to_owned).collect(),
+        ));
     }
     if let Err(error) = verify_healthchecks(&config.document) {
         findings.push(error.into());
@@ -573,8 +575,8 @@ pub fn appraise_env_guard(config: Option<&[u8]>) -> Vec<Finding> {
     }
     // "Nothing found" is not "proven absent": only a mapping with `containers` can be certified.
     match untagged(&document) {
-        Value::Mapping(mapping)
-            if mapping.keys().any(|key| key.as_str() == Some("containers")) => {}
+        Value::Mapping(mapping) if mapping.keys().any(|key| key.as_str() == Some("containers")) => {
+        }
         _ => findings.push(Finding::NoContainers),
     }
     findings
@@ -634,7 +636,10 @@ fn monitor_env_var_names(value: &Value, names: &mut Vec<String>, malformed: &mut
                             names.push(name.to_string());
                         }
                     }
-                    _ => push(malformed, "env entry is not a scalar or KEY: value map".into()),
+                    _ => push(
+                        malformed,
+                        "env entry is not a scalar or KEY: value map".into(),
+                    ),
                 }
             }
         }
@@ -692,19 +697,25 @@ pub fn parse_release_predicate(
         return Err(ReleaseError::Predicate("invalid SNP measurement"));
     }
     let config = STANDARD
-        .decode(
-            predicate["config"]
-                .as_str()
-                .ok_or(ReleaseError::Predicate("signed release carries no deployment config"))?,
-        )
+        .decode(predicate["config"].as_str().ok_or(ReleaseError::Predicate(
+            "signed release carries no deployment config",
+        ))?)
         .map_err(|_| ReleaseError::Predicate("signed release carries no deployment config"))?;
     let cmdline = predicate["cmdline"]
         .as_str()
-        .ok_or(ReleaseError::Predicate("signed release carries no kernel command line"))?;
+        .ok_or(ReleaseError::Predicate(
+            "signed release carries no kernel command line",
+        ))?;
     Ok(ReleasePredicate {
         snp_measurement: measurement.to_ascii_lowercase(),
-        rtmr1: predicate["tdx_measurement"]["rtmr1"].as_str().unwrap_or_default().to_owned(),
-        rtmr2: predicate["tdx_measurement"]["rtmr2"].as_str().unwrap_or_default().to_owned(),
+        rtmr1: predicate["tdx_measurement"]["rtmr1"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        rtmr2: predicate["tdx_measurement"]["rtmr2"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
         config: parse(&config)?,
         cmdline: cmdline.to_owned(),
     })

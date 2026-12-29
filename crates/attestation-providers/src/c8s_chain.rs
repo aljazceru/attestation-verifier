@@ -125,7 +125,10 @@ fn pem_public_keys(bundle: &str) -> Result<Vec<Vec<u8>>, String> {
             .find("-----END PUBLIC KEY-----")
             .ok_or("an unterminated PUBLIC KEY PEM block")?;
         let b64: String = body[..end].split_whitespace().collect();
-        keys.push(B64.decode(b64).map_err(|e| format!("a PUBLIC KEY PEM block: {e}"))?);
+        keys.push(
+            B64.decode(b64)
+                .map_err(|e| format!("a PUBLIC KEY PEM block: {e}"))?,
+        );
         rest = &body[end..];
     }
     if keys.is_empty() {
@@ -160,7 +163,10 @@ fn measurement_images(doc: &str) -> Result<Vec<(TdxImage, serde_json::Value)>, S
     let doc: serde_json::Value =
         serde_json::from_str(doc).map_err(|e| format!("a measurements document: {e}"))?;
     if doc["tee"] != "tdx" {
-        return Err(format!("a measurements document for {} (only tdx is read here)", doc["tee"]));
+        return Err(format!(
+            "a measurements document for {} (only tdx is read here)",
+            doc["tee"]
+        ));
     }
     let images = doc["measurements"]
         .as_array()
@@ -168,7 +174,11 @@ fn measurement_images(doc: &str) -> Result<Vec<(TdxImage, serde_json::Value)>, S
     images
         .iter()
         .map(|m| {
-            match (hex48(&m["mrtd"]), hex48(&m["rtmr"][1]), hex48(&m["rtmr"][2])) {
+            match (
+                hex48(&m["mrtd"]),
+                hex48(&m["rtmr"][1]),
+                hex48(&m["rtmr"][2]),
+            ) {
                 (Some(mrtd), Some(rtmr1), Some(rtmr2)) => {
                     Ok((TdxImage { mrtd, rtmr1, rtmr2 }, m.clone()))
                 }
@@ -183,7 +193,9 @@ fn accepted_builds(builds: &serde_json::Value) -> Result<Vec<AcceptedBuild>, Str
     let mut out = Vec::new();
     for build in builds {
         let version = build["version"].as_str().unwrap_or_default().to_string();
-        let doc = build["measurements"].as_str().ok_or("an accepted build has no measurements")?;
+        let doc = build["measurements"]
+            .as_str()
+            .ok_or("an accepted build has no measurements")?;
         for (image, raw) in measurement_images(doc)? {
             let launch_file = raw["launch_file"]
                 .as_str()
@@ -232,8 +244,7 @@ pub(crate) fn verify_chain(entries: &[WireEntry]) -> Result<Chain, String> {
         let sig = B64
             .decode(&entry.sig)
             .map_err(|e| format!("entry {index}: signature is not base64: {e}"))?;
-        let body: Body =
-            serde_json::from_slice(&raw).map_err(|e| format!("entry {index}: {e}"))?;
+        let body: Body = serde_json::from_slice(&raw).map_err(|e| format!("entry {index}: {e}"))?;
         let hash: [u8; 32] = Sha256::digest([ENTRY_DOMAIN, &raw].concat()).into();
         let signed = [SIGN_DOMAIN, &raw].concat();
         let payload = &body.payload;
@@ -241,8 +252,9 @@ pub(crate) fn verify_chain(entries: &[WireEntry]) -> Result<Chain, String> {
             if body.seq != 0 || body.prev != "0".repeat(64) || body.kind != "genesis" {
                 return Err("the chain does not start with a genesis entry".to_string());
             }
-            let operator_keys = pem_public_keys(payload["operator_keys"].as_str().unwrap_or_default())
-                .map_err(|e| format!("genesis operator keys: {e}"))?;
+            let operator_keys =
+                pem_public_keys(payload["operator_keys"].as_str().unwrap_or_default())
+                    .map_err(|e| format!("genesis operator keys: {e}"))?;
             if !signed_by_any(&operator_keys, &signed, &sig) {
                 return Err("the genesis is not signed by the operator keys it names".to_string());
             }
@@ -275,7 +287,10 @@ pub(crate) fn verify_chain(entries: &[WireEntry]) -> Result<Chain, String> {
             signers.extend(members.iter().cloned());
         }
         if !signed_by_any(&signers, &signed, &sig) {
-            return Err(format!("entry {seq} ({}) is not signed by a key in force", body.kind));
+            return Err(format!(
+                "entry {seq} ({}) is not signed by a key in force",
+                body.kind
+            ));
         }
         match body.kind.as_str() {
             "operator-keys" => {
@@ -288,7 +303,9 @@ pub(crate) fn verify_chain(entries: &[WireEntry]) -> Result<Chain, String> {
                     .map_err(|e| format!("entry {seq}: {e}"))?;
             }
             "member" => {
-                members.extend(pem_public_keys(payload["key"].as_str().unwrap_or_default())?);
+                members.extend(pem_public_keys(
+                    payload["key"].as_str().unwrap_or_default(),
+                )?);
             }
             "policy" | "routes" | "secret" => {}
             other => return Err(format!("entry {seq} has unknown type {other:?}")),
@@ -336,11 +353,19 @@ impl CaEvidence {
         let quote = envelope["evidence"]["quote"]
             .as_str()
             .ok_or("the Trust Authority evidence carries no quote")?;
-        B64.decode(quote).map_err(|e| format!("the Trust Authority quote: {e}"))
+        B64.decode(quote)
+            .map_err(|e| format!("the Trust Authority quote: {e}"))
     }
 }
 
-fn report_data(cluster: &str, ca_spki: &[u8], genesis: &[u8], seq: u64, head: &[u8], issued_at: i64) -> [u8; 48] {
+fn report_data(
+    cluster: &str,
+    ca_spki: &[u8],
+    genesis: &[u8],
+    seq: u64,
+    head: &[u8],
+    issued_at: i64,
+) -> [u8; 48] {
     let mut h = Sha384::new();
     h.update(EVIDENCE_DOMAIN);
     h.update([0, cluster.len() as u8]);
@@ -377,17 +402,27 @@ pub(crate) fn check_trust_authority(
 ) -> Result<TrustAuthority, String> {
     let genesis = hex::encode(chain.hashes[0]);
     if ev.cluster != chain.cluster || ev.cluster.len() > 255 {
-        return Err(format!("the Trust Authority evidence names cluster {:?} but the chain names {:?}", ev.cluster, chain.cluster));
+        return Err(format!(
+            "the Trust Authority evidence names cluster {:?} but the chain names {:?}",
+            ev.cluster, chain.cluster
+        ));
     }
     if !ev.genesis.eq_ignore_ascii_case(&genesis) {
-        return Err("the Trust Authority evidence names another genesis than the chain's".to_string());
+        return Err(
+            "the Trust Authority evidence names another genesis than the chain's".to_string(),
+        );
     }
-    let head = usize::try_from(ev.head.seq).ok().and_then(|seq| chain.hashes.get(seq));
+    let head = usize::try_from(ev.head.seq)
+        .ok()
+        .and_then(|seq| chain.hashes.get(seq));
     if !head.is_some_and(|h| ev.head.hash.eq_ignore_ascii_case(&hex::encode(h))) {
-        return Err(format!("entry {} the Trust Authority attested as head is not in the chain", ev.head.seq));
+        return Err(format!(
+            "entry {} the Trust Authority attested as head is not in the chain",
+            ev.head.seq
+        ));
     }
     let age = now.saturating_sub(ev.issued_at);
-    if age > EVIDENCE_MAX_AGE_SECS || age < -CLOCK_ALLOWANCE_SECS {
+    if !(-CLOCK_ALLOWANCE_SECS..=EVIDENCE_MAX_AGE_SECS).contains(&age) {
         return Err(format!("the Trust Authority evidence was issued {age} s ago, outside [-{CLOCK_ALLOWANCE_SECS}, {EVIDENCE_MAX_AGE_SECS}]"));
     }
     let certs = crate::c8s::pem_certificates(&ev.ca_cert);
@@ -396,17 +431,31 @@ pub(crate) fn check_trust_authority(
     let (_, ca) = x509_parser::parse_x509_certificate(&ca_der)
         .map_err(|e| format!("the Trust Authority CA certificate: {e}"))?;
     if ca.public_key().raw != chain.ca_key.as_slice() || !ca.is_ca() {
-        return Err("the Trust Authority CA certificate is not a CA of the key the genesis names".to_string());
+        return Err(
+            "the Trust Authority CA certificate is not a CA of the key the genesis names"
+                .to_string(),
+        );
     }
     if ca.verify_signature(None).is_err() {
-        return Err("the self-signature of the Trust Authority CA certificate did not verify".to_string());
+        return Err(
+            "the self-signature of the Trust Authority CA certificate did not verify".to_string(),
+        );
     }
     let validity = ca.validity();
-    if now + CLOCK_ALLOWANCE_SECS < validity.not_before.timestamp() || now > validity.not_after.timestamp() {
+    if now + CLOCK_ALLOWANCE_SECS < validity.not_before.timestamp()
+        || now > validity.not_after.timestamp()
+    {
         return Err("the Trust Authority CA certificate is not valid now".to_string());
     }
     let head_hash = hex::decode(&ev.head.hash).unwrap_or_default();
-    let expected = report_data(&ev.cluster, &chain.ca_key, &chain.hashes[0], ev.head.seq, &head_hash, ev.issued_at);
+    let expected = report_data(
+        &ev.cluster,
+        &chain.ca_key,
+        &chain.hashes[0],
+        ev.head.seq,
+        &head_hash,
+        ev.issued_at,
+    );
     let expected = hex::encode([expected.as_slice(), &[0u8; 16]].concat());
     if !quote.report_data.eq_ignore_ascii_case(&expected) {
         return Err("the Trust Authority quote's report data does not bind this cluster, CA key, genesis and head".to_string());
@@ -421,7 +470,8 @@ pub(crate) fn check_trust_authority(
     }
     let seeded = |b: &&AcceptedBuild| {
         b.image == image
-            && hex::encode(replay_rtmr3(&sha384(&b.launch_file), &[])).eq_ignore_ascii_case(quote.rtmr3)
+            && hex::encode(replay_rtmr3(&sha384(&b.launch_file), &[]))
+                .eq_ignore_ascii_case(quote.rtmr3)
     };
     let build = chain.accepted.iter().find(seeded).ok_or(
         "the Trust Authority quote is not an accepted build of the chain launched with its launch file (MRTD/RTMR1/RTMR2/RTMR3)",
@@ -443,7 +493,9 @@ pub(crate) fn check_trust_authority(
         .filter(|key| chain.operator_keys.contains(key))
         .collect();
     if keys.is_empty() {
-        return Err("no operator key of the Trust Authority launch file signs the chain".to_string());
+        return Err(
+            "no operator key of the Trust Authority launch file signs the chain".to_string(),
+        );
     }
     Ok(TrustAuthority {
         ca_cert_der: ca_der,
@@ -452,9 +504,15 @@ pub(crate) fn check_trust_authority(
     })
 }
 
-pub(crate) fn check_front_door(chain: &Chain, ca_cert_der: &[u8], fd: &FrontDoor<'_>) -> Result<(), String> {
+pub(crate) fn check_front_door(
+    chain: &Chain,
+    ca_cert_der: &[u8],
+    fd: &FrontDoor<'_>,
+) -> Result<(), String> {
     if Sha256::digest(ca_cert_der).as_slice() != fd.mesh_ca_sha256 {
-        return Err("the front door commits another mesh CA than the Trust Authority's".to_string());
+        return Err(
+            "the front door commits another mesh CA than the Trust Authority's".to_string(),
+        );
     }
     if chain.nodes.is_empty() {
         return Err("the chain certifies no node image".to_string());
@@ -469,7 +527,8 @@ pub(crate) fn check_front_door(chain: &Chain, ca_cert_der: &[u8], fd: &FrontDoor
         return Err("the front-door node image is not one the chain certifies".to_string());
     }
     if !same_image.any(|n| {
-        hex::encode(replay_rtmr3(&n.launch_file_digest, fd.measured_policies)).eq_ignore_ascii_case(fd.rtmr3)
+        hex::encode(replay_rtmr3(&n.launch_file_digest, fd.measured_policies))
+            .eq_ignore_ascii_case(fd.rtmr3)
     }) {
         return Err(format!(
             "the front-door RTMR3 does not replay from the certified launch file digest and the {} measured policies the receipt lists",
@@ -479,21 +538,35 @@ pub(crate) fn check_front_door(chain: &Chain, ca_cert_der: &[u8], fd: &FrontDoor
     Ok(())
 }
 
-pub(crate) fn statement_ta_manifest(statement: &[u8], release: &str) -> Result<(String, String), String> {
+pub(crate) fn statement_ta_manifest(
+    statement: &[u8],
+    release: &str,
+) -> Result<(String, String), String> {
     let s: serde_json::Value =
         serde_json::from_slice(statement).map_err(|e| format!("guest-statement.json: {e}"))?;
     if s["repository"] != crate::c8s::C8S_RELEASE_REPO || s["tag"] != release {
-        return Err(format!("the signed guest statement names {} {}, not {release}", s["repository"], s["tag"]));
+        return Err(format!(
+            "the signed guest statement names {} {}, not {release}",
+            s["repository"], s["tag"]
+        ));
     }
     let digest = s["guests"]["ta"]["manifestJson"]
         .as_str()
-        .filter(|d| d.strip_prefix("sha256:").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())))
+        .filter(|d| {
+            d.strip_prefix("sha256:")
+                .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
         .ok_or("the signed guest statement names no TA manifest digest")?;
     let repo = s["guests"]["ta"]["raw"]
         .as_str()
         .and_then(|r| r.strip_prefix("ghcr.io/"))
         .and_then(|r| r.split('@').next())
-        .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_./".contains(&b)) && !r.contains(".."))
+        .filter(|r| {
+            !r.is_empty()
+                && r.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_./".contains(&b))
+                && !r.contains("..")
+        })
         .ok_or("the signed guest statement names no ghcr.io TA image")?;
     Ok((digest.to_string(), repo.to_string()))
 }
@@ -501,7 +574,11 @@ pub(crate) fn statement_ta_manifest(statement: &[u8], release: &str) -> Result<(
 pub(crate) fn manifest_tdx_image(manifest: &[u8]) -> Result<TdxImage, String> {
     let m: serde_json::Value =
         serde_json::from_slice(manifest).map_err(|e| format!("the TA guest manifest: {e}"))?;
-    match (hex48(&m["tdx"]["mrtd"]), hex48(&m["tdx"]["rtmr1"]), hex48(&m["tdx"]["rtmr2"])) {
+    match (
+        hex48(&m["tdx"]["mrtd"]),
+        hex48(&m["tdx"]["rtmr1"]),
+        hex48(&m["tdx"]["rtmr2"]),
+    ) {
         (Some(mrtd), Some(rtmr1), Some(rtmr2)) => Ok(TdxImage { mrtd, rtmr1, rtmr2 }),
         _ => Err("the TA guest manifest has no TDX MRTD, RTMR1 and RTMR2".to_string()),
     }
@@ -514,7 +591,9 @@ pub(crate) struct Unbound {
 
 impl Unbound {
     fn new(reason: impl Into<String>) -> Self {
-        Self { reason: reason.into() }
+        Self {
+            reason: reason.into(),
+        }
     }
 }
 
@@ -524,13 +603,22 @@ impl From<VerifyError> for Unbound {
     }
 }
 
-async fn fetch(client: &reqwest::Client, url: &str, kind: &str, max: u64, record: bool) -> Result<Vec<u8>, Unbound> {
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    kind: &str,
+    max: u64,
+    record: bool,
+) -> Result<Vec<u8>, Unbound> {
     let (status, headers, body) = crate::c8s::fetch_get(client, url, kind, max, &[]).await?;
     if record {
         crate::evidence::record_http_response(kind, url, status.as_u16(), &headers, &body);
     }
     if !status.is_success() {
-        return Err(VerifyError::Network { reason: format!("{kind} endpoint returned HTTP {status}") }.into());
+        return Err(VerifyError::Network {
+            reason: format!("{kind} endpoint returned HTTP {status}"),
+        }
+        .into());
     }
     Ok(body)
 }
@@ -543,43 +631,85 @@ async fn read_chain(client: &reqwest::Client, origin: &str) -> Result<Chain, Unb
         let page = fetch(client, &url, "c8s-chain-log", PAGE_MAX_BYTES, true).await?;
         total += page.len();
         if total > LOG_MAX_BYTES {
-            return Err(Unbound::new(format!("the chain exceeds {LOG_MAX_BYTES} bytes")));
+            return Err(Unbound::new(format!(
+                "the chain exceeds {LOG_MAX_BYTES} bytes"
+            )));
         }
         let next = page_entries(&page).map_err(Unbound::new)?;
         if next.is_empty() {
-            return verify_chain(&entries).map_err(|e| Unbound::new(format!("the published chain: {e}")));
+            return verify_chain(&entries)
+                .map_err(|e| Unbound::new(format!("the published chain: {e}")));
         }
         entries.extend(next);
     }
-    Err(Unbound::new(format!("the chain log is longer than {MAX_PAGES} pages")))
+    Err(Unbound::new(format!(
+        "the chain log is longer than {MAX_PAGES} pages"
+    )))
 }
 
 async fn release_ta_image(client: &reqwest::Client, release: &str) -> Result<TdxImage, Unbound> {
     let statement_url = crate::c8s::c8s_asset_url(release, "guest-statement.json");
     let sigstore_url = crate::c8s::c8s_asset_url(release, "guest-statement.sigstore.json");
-    let statement = fetch(client, &statement_url, "c8s-guest-statement", 1024 * 1024, true).await?;
-    let sigstore = fetch(client, &sigstore_url, "c8s-guest-statement-sigstore", 1024 * 1024, true).await?;
+    let statement = fetch(
+        client,
+        &statement_url,
+        "c8s-guest-statement",
+        1024 * 1024,
+        true,
+    )
+    .await?;
+    let sigstore = fetch(
+        client,
+        &sigstore_url,
+        "c8s-guest-statement-sigstore",
+        1024 * 1024,
+        true,
+    )
+    .await?;
     if let Err(reason) =
-        crate::c8s::verify_release_signature(&statement, &sigstore, &image_publish_identity()).await?
+        crate::c8s::verify_release_signature(&statement, &sigstore, &image_publish_identity())
+            .await?
     {
-        return Err(Unbound::new(format!("the C8s {release} guest statement signature did not verify: {reason}")));
+        return Err(Unbound::new(format!(
+            "the C8s {release} guest statement signature did not verify: {reason}"
+        )));
     }
     let (digest, repo) = statement_ta_manifest(&statement, release).map_err(Unbound::new)?;
     // GHCR serves public blobs to an anonymous pull token.
     let token_url = format!("https://ghcr.io/token?scope=repository:{repo}:pull");
-    let token: serde_json::Value = serde_json::from_slice(&fetch(client, &token_url, "ghcr-token", 64 * 1024, false).await?)
-        .map_err(|e| Unbound::new(format!("the GHCR token response: {e}")))?;
-    let token = token["token"].as_str().ok_or_else(|| Unbound::new("GHCR returned no anonymous token"))?;
+    let token: serde_json::Value =
+        serde_json::from_slice(&fetch(client, &token_url, "ghcr-token", 64 * 1024, false).await?)
+            .map_err(|e| Unbound::new(format!("the GHCR token response: {e}")))?;
+    let token = token["token"]
+        .as_str()
+        .ok_or_else(|| Unbound::new("GHCR returned no anonymous token"))?;
     let blob_url = format!("https://ghcr.io/v2/{repo}/blobs/{digest}");
     let auth = format!("Bearer {token}");
-    let (status, headers, manifest) =
-        crate::c8s::fetch_get(client, &blob_url, "c8s-ta-manifest", 1024 * 1024, &[("Authorization", &auth)]).await?;
-    crate::evidence::record_http_response("c8s-ta-manifest", &blob_url, status.as_u16(), &headers, &manifest);
+    let (status, headers, manifest) = crate::c8s::fetch_get(
+        client,
+        &blob_url,
+        "c8s-ta-manifest",
+        1024 * 1024,
+        &[("Authorization", &auth)],
+    )
+    .await?;
+    crate::evidence::record_http_response(
+        "c8s-ta-manifest",
+        &blob_url,
+        status.as_u16(),
+        &headers,
+        &manifest,
+    );
     if !status.is_success() {
-        return Err(VerifyError::Network { reason: format!("the TA manifest blob returned HTTP {status}") }.into());
+        return Err(VerifyError::Network {
+            reason: format!("the TA manifest blob returned HTTP {status}"),
+        }
+        .into());
     }
     if format!("sha256:{}", hex::encode(Sha256::digest(&manifest))) != digest {
-        return Err(Unbound::new("the TA manifest blob does not digest to the signed statement's value"));
+        return Err(Unbound::new(
+            "the TA manifest blob does not digest to the signed statement's value",
+        ));
     }
     manifest_tdx_image(&manifest).map_err(Unbound::new)
 }
@@ -596,12 +726,13 @@ pub(crate) async fn bind_operator_keys(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| Unbound::new(e.to_string()))?;
-    let github = crate::c8s::github_release_client()
-        .map_err(|e| Unbound::new(e.to_string()))?;
+    let github = crate::c8s::github_release_client().map_err(|e| Unbound::new(e.to_string()))?;
     let chain = read_chain(&router, origin).await?;
     let ev_url = format!("{origin}{CA_EVIDENCE_PATH}");
-    let ev: CaEvidence = serde_json::from_slice(&fetch(&router, &ev_url, "c8s-ca-evidence", 1024 * 1024, true).await?)
-        .map_err(|e| Unbound::new(format!("the Trust Authority evidence: {e}")))?;
+    let ev: CaEvidence = serde_json::from_slice(
+        &fetch(&router, &ev_url, "c8s-ca-evidence", 1024 * 1024, true).await?,
+    )
+    .map_err(|e| Unbound::new(format!("the Trust Authority evidence: {e}")))?;
     let quote = ev.quote().map_err(Unbound::new)?;
     let tdx = crate::tdx::verify_tdx_quote(&quote, None, "confidentialai", tdx_policy)
         .await
@@ -625,10 +756,13 @@ pub(crate) async fn bind_operator_keys(
         .find(|b| b.image == quoted)
         .map(|b| b.version.clone())
         .filter(|v| crate::c8s::is_production_release_tag(v))
-        .ok_or_else(|| Unbound::new("the Trust Authority quote is not an accepted build of the chain"))?;
+        .ok_or_else(|| {
+            Unbound::new("the Trust Authority quote is not an accepted build of the chain")
+        })?;
     let release_image = release_ta_image(&github, &release).await?;
     let now = chrono::Utc::now().timestamp();
-    let ta = check_trust_authority(&chain, &ev, &registers, &release_image, now).map_err(Unbound::new)?;
+    let ta = check_trust_authority(&chain, &ev, &registers, &release_image, now)
+        .map_err(Unbound::new)?;
     check_front_door(&chain, &ta.ca_cert_der, front_door).map_err(Unbound::new)?;
     let tcb = tdx
         .tcb_out_of_date
@@ -669,7 +803,14 @@ mod tests {
     /// The registers of a raw TDX v4 quote (header 48 bytes, then the TD report).
     fn registers(quote: &[u8]) -> [String; 5] {
         let r = &quote[48..];
-        [&r[136..184], &r[376..424], &r[424..472], &r[472..520], &r[520..584]].map(hex::encode)
+        [
+            &r[136..184],
+            &r[376..424],
+            &r[424..472],
+            &r[472..520],
+            &r[520..584],
+        ]
+        .map(hex::encode)
     }
 
     fn ta_quote() -> (CaEvidence, [String; 5]) {
@@ -679,12 +820,21 @@ mod tests {
     }
 
     fn quote_registers(r: &[String; 5]) -> QuoteRegisters<'_> {
-        QuoteRegisters { mrtd: &r[0], rtmr1: &r[1], rtmr2: &r[2], rtmr3: &r[3], report_data: &r[4] }
+        QuoteRegisters {
+            mrtd: &r[0],
+            rtmr1: &r[1],
+            rtmr2: &r[2],
+            rtmr3: &r[3],
+            report_data: &r[4],
+        }
     }
 
     fn front_door() -> (serde_json::Value, [String; 5]) {
         let lb: serde_json::Value = serde_json::from_slice(ATTEST_LB).unwrap();
-        let regs = registers(&B64.decode(lb["evidence"]["quote"].as_str().unwrap()).unwrap());
+        let regs = registers(
+            &B64.decode(lb["evidence"]["quote"].as_str().unwrap())
+                .unwrap(),
+        );
         (lb, regs)
     }
 
@@ -704,7 +854,9 @@ mod tests {
         assert!(verify_chain(&entries).is_err());
         let mut entries = log_entries();
         entries.remove(3);
-        assert!(verify_chain(&entries).unwrap_err().contains("does not follow"));
+        assert!(verify_chain(&entries)
+            .unwrap_err()
+            .contains("does not follow"));
     }
 
     #[test]
@@ -713,18 +865,28 @@ mod tests {
         let (ev, regs) = ta_quote();
         let release = manifest_tdx_image(TA_MANIFEST).unwrap();
         let now = ev.issued_at + 60;
-        let ta = check_trust_authority(&chain, &ev, &quote_registers(&regs), &release, now).unwrap();
+        let ta =
+            check_trust_authority(&chain, &ev, &quote_registers(&regs), &release, now).unwrap();
         assert_eq!(ta.keys, chain.operator_keys);
         assert_eq!(ta.build.version, "v0.137.4");
 
-        assert!(check_trust_authority(&chain, &ev, &quote_registers(&regs), &release, ev.issued_at + 31 * 60).is_err());
+        assert!(check_trust_authority(
+            &chain,
+            &ev,
+            &quote_registers(&regs),
+            &release,
+            ev.issued_at + 31 * 60
+        )
+        .is_err());
         let mut other = release.clone();
         other.rtmr2 = "00".repeat(48);
         assert!(check_trust_authority(&chain, &ev, &quote_registers(&regs), &other, now).is_err());
         for i in [3, 4] {
             let mut bad = regs.clone();
             bad[i] = "00".repeat(if i == 3 { 48 } else { 64 });
-            assert!(check_trust_authority(&chain, &ev, &quote_registers(&bad), &release, now).is_err());
+            assert!(
+                check_trust_authority(&chain, &ev, &quote_registers(&bad), &release, now).is_err()
+            );
         }
     }
 
@@ -733,12 +895,25 @@ mod tests {
         let chain = verify_chain(&log_entries()).unwrap();
         let (ev, ta_regs) = ta_quote();
         let release = manifest_tdx_image(TA_MANIFEST).unwrap();
-        let ta = check_trust_authority(&chain, &ev, &quote_registers(&ta_regs), &release, ev.issued_at).unwrap();
+        let ta = check_trust_authority(
+            &chain,
+            &ev,
+            &quote_registers(&ta_regs),
+            &release,
+            ev.issued_at,
+        )
+        .unwrap();
         let (lb, r) = front_door();
-        let policies: Vec<String> = serde_json::from_value(lb["measured_policies"].clone()).unwrap();
+        let policies: Vec<String> =
+            serde_json::from_value(lb["measured_policies"].clone()).unwrap();
         assert_eq!(policies.len(), 13);
         let mesh_ca = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(lb["identity_proof"]["mesh_ca_sha256"].as_str().unwrap().trim_end_matches('='))
+            .decode(
+                lb["identity_proof"]["mesh_ca_sha256"]
+                    .as_str()
+                    .unwrap()
+                    .trim_end_matches('='),
+            )
             .unwrap();
         let fd = |policies: &[String], rtmr3: &str| {
             check_front_door(
@@ -763,7 +938,10 @@ mod tests {
     #[test]
     fn the_signed_statement_names_the_ta_manifest_by_digest() {
         let (digest, repo) = statement_ta_manifest(STATEMENT, "v0.137.4").unwrap();
-        assert_eq!(digest, format!("sha256:{}", hex::encode(Sha256::digest(TA_MANIFEST))));
+        assert_eq!(
+            digest,
+            format!("sha256:{}", hex::encode(Sha256::digest(TA_MANIFEST)))
+        );
         assert_eq!(repo, "confidential-dot-ai/guests/trust-authority");
         assert!(statement_ta_manifest(STATEMENT, "v0.137.5").is_err());
         assert_eq!(
@@ -778,7 +956,9 @@ mod tests {
         let chain = verify_chain(&log_entries()).unwrap();
         let (ev, regs) = ta_quote();
         let release = manifest_tdx_image(TA_MANIFEST).unwrap();
-        let ta = check_trust_authority(&chain, &ev, &quote_registers(&regs), &release, ev.issued_at).unwrap();
+        let ta =
+            check_trust_authority(&chain, &ev, &quote_registers(&regs), &release, ev.issued_at)
+                .unwrap();
         let routes: serde_json::Value = serde_json::from_slice(ROUTES).unwrap();
         let manifest = B64.decode(routes["manifest"].as_str().unwrap()).unwrap();
         let token = routes["token"].as_str().unwrap();
@@ -786,10 +966,15 @@ mod tests {
         let expected = hex::encode(Sha256::digest(&ta.keys[0]));
         assert_eq!(
             verify_routes_token_bound(token, &manifest, &trusted, "bound", "unbound"),
-            RoutesToken::OperatorBound { operator_key_sha256: expected }
+            RoutesToken::OperatorBound {
+                operator_key_sha256: expected
+            }
         );
         let (_, fd) = front_door();
-        assert!(matches!(verify_routes_token(token, &manifest, &fd[3]), RoutesToken::Unbound(_)));
+        assert!(matches!(
+            verify_routes_token(token, &manifest, &fd[3]),
+            RoutesToken::Unbound(_)
+        ));
         let untrusted = |_: &[u8]| false;
         assert!(matches!(
             verify_routes_token_bound(token, &manifest, &untrusted, "bound", "unbound"),

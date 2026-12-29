@@ -34,7 +34,8 @@ const SLSA_PROVENANCE_V1: &str = "https://slsa.dev/provenance/v1";
 pub const PUBLIC_REGISTRY_ID: &str = "https://registry.tinfoil.sh/scopes/public";
 
 /// Tinfoil's config registry root key; its source is recorded in THIRD-PARTY.md.
-const REGISTRY_ROOT_KEY_DER_B64: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcadRPBdmNf1LPWYcY9AZ2Crrqxsy\
+const REGISTRY_ROOT_KEY_DER_B64: &str =
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcadRPBdmNf1LPWYcY9AZ2Crrqxsy\
 nqzLE7k3kahjPxIM42bgZbze0GnT/EmGqe1w6So5AhmXci8By8Azt8gAhw==";
 
 const RUNTIME_REPO: &str = "tinfoilsh/cvmimage";
@@ -155,10 +156,15 @@ impl Document {
             .next()
             .ok_or_else(|| format!("the document carries no `{id}` collateral"))?;
         if matches.next().is_some() {
-            return Err(format!("the document carries more than one `{id}` collateral"));
+            return Err(format!(
+                "the document carries more than one `{id}` collateral"
+            ));
         }
         if entry.format != format {
-            return Err(format!("`{id}` collateral has format {:?}, not {format}", entry.format));
+            return Err(format!(
+                "`{id}` collateral has format {:?}, not {format}",
+                entry.format
+            ));
         }
         Ok(&entry.data)
     }
@@ -173,7 +179,9 @@ fn decode_hex32(label: &str, value: &str) -> Result<[u8; 32], String> {
         return Err(format!("{label} is not 32 bytes of lowercase hex"));
     }
     let bytes = hex::decode(value).map_err(|_| format!("{label} is not hex"))?;
-    bytes.try_into().map_err(|_| format!("{label} is not 32 bytes"))
+    bytes
+        .try_into()
+        .map_err(|_| format!("{label} is not 32 bytes"))
 }
 
 /// The endorsed sections are hashed over their exact base64-decoded bytes, never re-serialized.
@@ -203,18 +211,32 @@ pub(crate) fn bind_challenge(doc: &Document, nonce: &[u8; 32]) -> Result<[u8; 64
         .map_err(|_| "device_evidence is not base64")?;
     let crypto_hash: [u8; 32] = Sha256::digest(&crypto).into();
     let device_hash: [u8; 32] = Sha256::digest(&device).into();
-    if crypto_hash != decode_hex32("crypto_material_hash", &doc.cpu_evidence.endorsed.crypto_material_hash)? {
-        return Err("crypto_material does not hash to the endorsed crypto_material_hash".to_string());
+    if crypto_hash
+        != decode_hex32(
+            "crypto_material_hash",
+            &doc.cpu_evidence.endorsed.crypto_material_hash,
+        )?
+    {
+        return Err(
+            "crypto_material does not hash to the endorsed crypto_material_hash".to_string(),
+        );
     }
-    if device_hash != decode_hex32("device_evidence_hash", &doc.cpu_evidence.endorsed.device_evidence_hash)? {
-        return Err("device_evidence does not hash to the endorsed device_evidence_hash".to_string());
+    if device_hash
+        != decode_hex32(
+            "device_evidence_hash",
+            &doc.cpu_evidence.endorsed.device_evidence_hash,
+        )?
+    {
+        return Err(
+            "device_evidence does not hash to the endorsed device_evidence_hash".to_string(),
+        );
     }
     for (label, bytes, format) in [
         ("crypto_material", &crypto, CRYPTO_MATERIAL_V1),
         ("device_evidence", &device, DEVICE_EVIDENCE_V1),
     ] {
-        let section: serde_json::Value = serde_json::from_slice(bytes)
-            .map_err(|_| format!("{label} is not JSON"))?;
+        let section: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|_| format!("{label} is not JSON"))?;
         if section["format"].as_str() != Some(format) {
             return Err(format!("{label} has an unsupported format"));
         }
@@ -293,7 +315,9 @@ fn verified_dsse_statement(
     let key = CosignVerificationKey::try_from_der(signer_spki_der)
         .map_err(|e| format!("signing key is unusable: {e}"))?;
     key.verify_signature(Signature::Raw(&sig), &dsse_pae(payload_type, &payload))
-        .map_err(|_| "the DSSE signature does not verify under the signing certificate".to_string())?;
+        .map_err(|_| {
+            "the DSSE signature does not verify under the signing certificate".to_string()
+        })?;
     let statement: serde_json::Value =
         serde_json::from_slice(&payload).map_err(|_| "DSSE payload is not JSON")?;
     if statement["_type"].as_str() != Some(IN_TOTO_STATEMENT_V1) {
@@ -307,7 +331,8 @@ fn bundle_leaf_der(bundle: &serde_json::Value) -> Result<Vec<u8>, String> {
         .pointer("/verificationMaterial/certificate/rawBytes")
         .and_then(|v| v.as_str())
         .ok_or("the bundle carries no signing certificate")?;
-    B64.decode(raw).map_err(|_| "signing certificate is not base64".to_string())
+    B64.decode(raw)
+        .map_err(|_| "signing certificate is not base64".to_string())
 }
 
 fn single_uri_san(cert: &x509_parser::certificate::X509Certificate<'_>) -> Result<String, String> {
@@ -322,7 +347,9 @@ fn single_uri_san(cert: &x509_parser::certificate::X509Certificate<'_>) -> Resul
     }
 }
 
-pub(crate) fn verify_config_endorsement(data: &serde_json::Value) -> Result<EndorsedConfig, String> {
+pub(crate) fn verify_config_endorsement(
+    data: &serde_json::Value,
+) -> Result<EndorsedConfig, String> {
     let config = B64
         .decode(data["config_base64"].as_str().unwrap_or_default())
         .map_err(|_| "config_base64 is not base64")?;
@@ -360,7 +387,9 @@ pub(crate) fn verify_config_endorsement(data: &serde_json::Value) -> Result<Endo
     }
     let registry = single_uri_san(&leaf)?;
     if registry != PUBLIC_REGISTRY_ID {
-        return Err(format!("config signed for registry {registry}, not the public registry"));
+        return Err(format!(
+            "config signed for registry {registry}, not the public registry"
+        ));
     }
 
     let (statement, _) = verified_dsse_statement(&bundle, leaf.public_key().raw)?;
@@ -370,7 +399,11 @@ pub(crate) fn verify_config_endorsement(data: &serde_json::Value) -> Result<Endo
     if statement["predicate"]["scope"].as_str() != Some(PUBLIC_REGISTRY_ID) {
         return Err("the statement's registry scope is not the signing certificate's".to_string());
     }
-    let [subject] = statement["subject"].as_array().map(Vec::as_slice).unwrap_or_default() else {
+    let [subject] = statement["subject"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
         return Err("the statement does not endorse exactly one config".to_string());
     };
     let digest: [u8; 32] = Sha256::digest(&config).into();
@@ -407,7 +440,10 @@ pub(crate) fn config_facts(config: &[u8]) -> Result<ConfigFacts, String> {
     let value: serde_json::Value =
         serde_json::from_slice(config).map_err(|_| "the endorsed config is not JSON")?;
     let mut facts = ConfigFacts {
-        cvm_version: value["cvm-version"].as_str().unwrap_or_default().to_string(),
+        cvm_version: value["cvm-version"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
         ..ConfigFacts::default()
     };
     for container in value["containers"].as_array().into_iter().flatten() {
@@ -476,10 +512,15 @@ pub(crate) fn verify_runtime_manifest(
         digest: data["digest"].as_str().unwrap_or_default().to_string(),
     };
     if &carried != pin {
-        return Err("the runtime collateral is not the runtime the endorsed config pins".to_string());
+        return Err(
+            "the runtime collateral is not the runtime the endorsed config pins".to_string(),
+        );
     }
     if pin.repo != RUNTIME_REPO {
-        return Err(format!("the endorsed runtime repository is {}, not {RUNTIME_REPO}", pin.repo));
+        return Err(format!(
+            "the endorsed runtime repository is {}, not {RUNTIME_REPO}",
+            pin.repo
+        ));
     }
     let expected_cvm = format!(
         "{}@sha256:{}",
@@ -501,7 +542,9 @@ pub(crate) fn verify_runtime_manifest(
         return Err("the runtime manifest version is not the endorsed tag".to_string());
     }
     if parsed.igvm.format_version != 1 {
-        return Err("the runtime manifest declares an IGVM format version other than 1".to_string());
+        return Err(
+            "the runtime manifest declares an IGVM format version other than 1".to_string(),
+        );
     }
     Ok((parsed, manifest))
 }
@@ -563,14 +606,20 @@ pub(crate) fn verify_github_dsse(
 
     let parsed: Vec<_> = fulcio_certs
         .iter()
-        .filter_map(|der| x509_parser::parse_x509_certificate(der).ok().map(|(_, c)| c))
+        .filter_map(|der| {
+            x509_parser::parse_x509_certificate(der)
+                .ok()
+                .map(|(_, c)| c)
+        })
         .collect();
     let mut current = &leaf;
     let mut rooted = false;
     for _ in 0..3 {
         let Some(issuer) = parsed.iter().find(|candidate| {
             candidate.subject().as_raw() == current.issuer().as_raw()
-                && current.verify_signature(Some(candidate.public_key())).is_ok()
+                && current
+                    .verify_signature(Some(candidate.public_key()))
+                    .is_ok()
         }) else {
             break;
         };
@@ -595,26 +644,36 @@ pub(crate) fn verify_github_dsse(
     let (integrated_time, body) = crate::c8s::rekor_entry_signed(entry, rekor_keys)
         .ok_or("the log entry's signed entry timestamp does not verify")?;
     let validity = leaf.validity();
-    if integrated_time < validity.not_before.timestamp() || integrated_time > validity.not_after.timestamp() {
+    if integrated_time < validity.not_before.timestamp()
+        || integrated_time > validity.not_after.timestamp()
+    {
         return Err("the signature was logged outside the certificate's validity".to_string());
     }
 
     let issuer_claim = crate::tinfoil::cert_fulcio_string(&leaf_der, FULCIO_ISSUER_V2)
         .ok()
         .flatten()
-        .or_else(|| crate::tinfoil::cert_fulcio_string(&leaf_der, FULCIO_ISSUER_V1).ok().flatten());
+        .or_else(|| {
+            crate::tinfoil::cert_fulcio_string(&leaf_der, FULCIO_ISSUER_V1)
+                .ok()
+                .flatten()
+        });
     if issuer_claim.as_deref() != Some(crate::c8s::OIDC_ISSUER) {
         return Err("the signing certificate was not issued to GitHub Actions".to_string());
     }
     let identity = single_uri_san(&leaf)?;
     if !identity.starts_with(&format!("https://github.com/{repo}/.github/workflows/")) {
-        return Err(format!("the signing identity {identity} is not a {repo} workflow"));
+        return Err(format!(
+            "the signing identity {identity} is not a {repo} workflow"
+        ));
     }
     if !identity
         .rsplit_once('@')
         .is_some_and(|(_, git_ref)| is_release_ref(git_ref))
     {
-        return Err(format!("the signing identity {identity} is not at a tag or branch"));
+        return Err(format!(
+            "the signing identity {identity} is not at a tag or branch"
+        ));
     }
 
     let (statement, payload) = verified_dsse_statement(bundle, leaf.public_key().raw)?;
@@ -634,12 +693,16 @@ pub(crate) fn verify_github_dsse(
         .and_then(|b64| B64.decode(b64).ok())
         .and_then(|pem| pem_certificate_der(&pem));
     if logged["kind"].as_str() != Some("dsse")
-        || logged.pointer("/spec/payloadHash/value").and_then(|v| v.as_str())
+        || logged
+            .pointer("/spec/payloadHash/value")
+            .and_then(|v| v.as_str())
             != Some(hex::encode(Sha256::digest(&payload)).as_str())
         || logged_sig != envelope_sig
         || logged_cert.as_deref() != Some(leaf_der.as_slice())
     {
-        return Err("the log entry does not record this signature, payload and certificate".to_string());
+        return Err(
+            "the log entry does not record this signature, payload and certificate".to_string(),
+        );
     }
     let subject_matches = statement["subject"]
         .as_array()
@@ -669,7 +732,10 @@ fn is_release_ref(git_ref: &str) -> bool {
     git_ref.starts_with("refs/tags/") || git_ref.starts_with("refs/heads/")
 }
 
-pub(crate) fn container_identity(bundle: &serde_json::Value, image_digest: &str) -> Result<String, String> {
+pub(crate) fn container_identity(
+    bundle: &serde_json::Value,
+    image_digest: &str,
+) -> Result<String, String> {
     let payload = bundle
         .pointer("/dsseEnvelope/payload")
         .and_then(|v| v.as_str())
@@ -691,7 +757,9 @@ pub(crate) fn container_identity(bundle: &serde_json::Value, image_digest: &str)
         .strip_prefix(CONTAINER_SOURCE_ORG)
         .is_some_and(|name| !name.is_empty() && !name.contains('/'));
     if !owned_repo || !path.starts_with(".github/workflows/") || !is_release_ref(git_ref) {
-        return Err(format!("the container was not built by a {CONTAINER_SOURCE_ORG} workflow"));
+        return Err(format!(
+            "the container was not built by a {CONTAINER_SOURCE_ORG} workflow"
+        ));
     }
     let identity = format!("{repository}/{path}@{git_ref}");
     if statement["predicate"]["runDetails"]["builder"]["id"].as_str() != Some(identity.as_str()) {
@@ -708,7 +776,10 @@ async fn container_provenance(
     let outcome = async {
         let parsed = crate::registry::parse_image_digest_ref(image).map_err(|e| e.to_string())?;
         let digest = parsed.digest.trim_start_matches("sha256:").to_string();
-        let data = doc.collateral(&format!("container:sha256:{digest}"), CONTAINER_COLLATERAL_V1)?;
+        let data = doc.collateral(
+            &format!("container:sha256:{digest}"),
+            CONTAINER_COLLATERAL_V1,
+        )?;
         let bundle = match &data["sigstore_bundle"] {
             serde_json::Value::String(text) => {
                 serde_json::from_str(text).map_err(|_| "container bundle is not JSON")?
@@ -716,10 +787,11 @@ async fn container_provenance(
             other => other.clone(),
         };
         let identity = container_identity(&bundle, &digest)?;
-        let manifest = crate::registry::fetch_manifest_bytes(client, &parsed, "tinfoil-container-manifest")
-            .await
-            .map_err(|e| format!("registry manifest unavailable: {e}"))?
-            .ok_or("the registry manifest does not hash to the image digest")?;
+        let manifest =
+            crate::registry::fetch_manifest_bytes(client, &parsed, "tinfoil-container-manifest")
+                .await
+                .map_err(|e| format!("registry manifest unavailable: {e}"))?
+                .ok_or("the registry manifest does not hash to the image digest")?;
         let bundle_json = serde_json::to_vec(&bundle).map_err(|e| e.to_string())?;
         crate::c8s::verify_release_signature(&manifest, &bundle_json, &identity)
             .await
@@ -818,7 +890,12 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-async fn fetch(client: &reqwest::Client, url: &str, kind: &str, limit: u64) -> Result<Vec<u8>, String> {
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    kind: &str,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
     let resp = crate::tinfoil::send_tinfoil_request_with_retries(
         client,
         || client.get(url),
@@ -849,7 +926,11 @@ pub async fn verify_project_replica(
     policy: &Policy,
 ) -> Result<ReplicaEvidence, String> {
     let key = format!("{project}|{model}");
-    if let Some(hit) = REPLICA_CACHE.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+    if let Some(hit) = REPLICA_CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned())
+    {
         return Ok((*hit).clone());
     }
     let replica = attest_project(model, project, policy).await?;
@@ -859,13 +940,25 @@ pub async fn verify_project_replica(
     Ok(replica)
 }
 
-async fn attest_project(model: &str, project: &str, policy: &Policy) -> Result<ReplicaEvidence, String> {
+async fn attest_project(
+    model: &str,
+    project: &str,
+    policy: &Policy,
+) -> Result<ReplicaEvidence, String> {
     let client = http_client()?;
     let catalog_url = format!("https://{GATEWAY_HOST}/catalog");
-    let catalog = fetch(&client, &catalog_url, "tinfoil-gateway-catalog", MAX_CATALOG_BYTES).await?;
+    let catalog = fetch(
+        &client,
+        &catalog_url,
+        "tinfoil-gateway-catalog",
+        MAX_CATALOG_BYTES,
+    )
+    .await?;
     let hosts = catalog_hosts(&catalog, model)?;
     if hosts.is_empty() {
-        return Err(format!("the gateway catalog lists no valid replica host for {model}"));
+        return Err(format!(
+            "the gateway catalog lists no valid replica host for {model}"
+        ));
     }
     let mut last = String::new();
     let tried = hosts.len().min(MAX_REPLICA_ATTEMPTS);
@@ -878,7 +971,9 @@ async fn attest_project(model: &str, project: &str, policy: &Policy) -> Result<R
             }
         }
     }
-    Err(format!("no replica of {project} verified ({tried} tried; last {last})"))
+    Err(format!(
+        "no replica of {project} verified ({tried} tried; last {last})"
+    ))
 }
 
 async fn attest_replica(
@@ -898,7 +993,8 @@ async fn attest_replica(
     let expected_report_data = bind_challenge(&doc, &nonce)?;
     let (tls_key_fp, hpke_key) = endorsed_keys(&doc);
 
-    let endorsed = verify_config_endorsement(doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2)?)?;
+    let endorsed =
+        verify_config_endorsement(doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2)?)?;
     if !names_project(&endorsed.name, project) {
         return Err(format!(
             "the endorsed config {} is not a config of the router-pinned project {project}",
@@ -907,7 +1003,10 @@ async fn attest_replica(
     }
     let facts = config_facts(&endorsed.bytes)?;
     if !facts.served_models.iter().any(|name| name == model) {
-        return Err(format!("the endorsed config {} does not serve {model}", endorsed.name));
+        return Err(format!(
+            "the endorsed config {} does not serve {model}",
+            endorsed.name
+        ));
     }
     let runtime_data = doc.collateral("runtime", RUNTIME_COLLATERAL_V1)?;
     let (manifest, manifest_bytes) =
@@ -917,42 +1016,49 @@ async fn attest_replica(
         .decode(&doc.cpu_evidence.report_base64)
         .map_err(|_| "cpu_evidence.report_base64 is not base64")?;
     let expected_hex = hex::encode(expected_report_data);
-    let (platform, launch_measurement, tcb_out_of_date, tcb_not_proven, tcb_endorsed_minimum) = match doc.cpu_evidence.format.as_str() {
-        TDX_QUOTE_V1 => {
-            let tdx = crate::tdx::verify_tdx_quote(&report, None, host, &policy.tdx)
+    let (platform, launch_measurement, tcb_out_of_date, tcb_not_proven, tcb_endorsed_minimum) =
+        match doc.cpu_evidence.format.as_str() {
+            TDX_QUOTE_V1 => {
+                let tdx = crate::tdx::verify_tdx_quote(&report, None, host, &policy.tdx)
+                    .await
+                    .map_err(|e| format!("TDX quote: {e}"))?;
+                if !tdx.report_data.eq_ignore_ascii_case(&expected_hex) {
+                    return Err("the TDX quote does not bind the challenge".to_string());
+                }
+                tdx_registers_match(&tdx, &manifest, &endorsed.digest)?;
+                (
+                    "tdx",
+                    tdx.mr_td.to_ascii_lowercase(),
+                    tdx.tcb_out_of_date,
+                    None,
+                    None,
+                )
+            }
+            SNP_REPORT_V1 => {
+                let snp = crate::snp::verify_snp_report(
+                    &report,
+                    None,
+                    host,
+                    &policy.snp,
+                    None,
+                    crate::tinfoil::tinfoil_platform_endorsement(&policy.snp).await,
+                )
                 .await
-                .map_err(|e| format!("TDX quote: {e}"))?;
-            if !tdx.report_data.eq_ignore_ascii_case(&expected_hex) {
-                return Err("the TDX quote does not bind the challenge".to_string());
+                .map_err(|e| format!("SEV-SNP report: {e}"))?;
+                if !snp.report_data.eq_ignore_ascii_case(&expected_hex) {
+                    return Err("the SEV-SNP report does not bind the challenge".to_string());
+                }
+                snp_registers_match(&report, &snp, &manifest, &endorsed.digest)?;
+                (
+                    "sev-snp",
+                    snp.measurement.to_ascii_lowercase(),
+                    snp.tcb_out_of_date,
+                    snp.tcb_not_proven_reason,
+                    snp.tcb_endorsed_minimum,
+                )
             }
-            tdx_registers_match(&tdx, &manifest, &endorsed.digest)?;
-            ("tdx", tdx.mr_td.to_ascii_lowercase(), tdx.tcb_out_of_date, None, None)
-        }
-        SNP_REPORT_V1 => {
-            let snp = crate::snp::verify_snp_report(
-                &report,
-                None,
-                host,
-                &policy.snp,
-                None,
-                crate::tinfoil::tinfoil_platform_endorsement(&policy.snp).await,
-            )
-            .await
-            .map_err(|e| format!("SEV-SNP report: {e}"))?;
-            if !snp.report_data.eq_ignore_ascii_case(&expected_hex) {
-                return Err("the SEV-SNP report does not bind the challenge".to_string());
-            }
-            snp_registers_match(&report, &snp, &manifest, &endorsed.digest)?;
-            (
-                "sev-snp",
-                snp.measurement.to_ascii_lowercase(),
-                snp.tcb_out_of_date,
-                snp.tcb_not_proven_reason,
-                snp.tcb_endorsed_minimum,
-            )
-        }
-        other => return Err(format!("unsupported CPU evidence format {other:?}")),
-    };
+            other => return Err(format!("unsupported CPU evidence format {other:?}")),
+        };
 
     let (runtime_provenance, runtime_provenance_error) = match trust_material().await {
         Ok(trust) => {
@@ -1024,14 +1130,13 @@ fn endorsed_keys(doc: &Document) -> (Option<String>, Option<String>) {
     (key("tls", TLS_KEY_V1), key("hpke", HPKE_KEY_V1))
 }
 
-
 /// The router's public edge also serves certificates that are not the enclave's.
 const ROUTER_LIST_ATTEMPTS: usize = 3;
 
 /// Short, because the router can drop a replica at any time.
 const ROUTER_LIST_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
-static ROUTER_LIST_CACHE: LazyLock<Mutex<HashMap<String, (std::time::Instant, Arc<Vec<u8>>)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+type RouterListCache = Mutex<HashMap<String, (std::time::Instant, Arc<Vec<u8>>)>>;
+static ROUTER_LIST_CACHE: LazyLock<RouterListCache> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The list is read over the TLS key the router's quote binds, so it is the measured router's own
 /// statement. `Err` says why the replica is not shown to be listed.
@@ -1115,12 +1220,18 @@ async fn fetch_router_list(router_key_fp: &str) -> Result<Vec<u8>, String> {
             Err(e) => last = e.to_string(),
         }
     }
-    Err(format!("the router's replica list could not be read: {last}"))
+    Err(format!(
+        "the router's replica list could not be read: {last}"
+    ))
 }
 
 /// The router keeps listing a replica after its verification expired, but no longer sends it
 /// requests, so an expired entry is no route.
-fn replica_in_router_list(list: &[u8], model: &str, replica: &ReplicaEvidence) -> Result<(), String> {
+fn replica_in_router_list(
+    list: &[u8],
+    model: &str,
+    replica: &ReplicaEvidence,
+) -> Result<(), String> {
     let list: serde_json::Value =
         serde_json::from_slice(list).map_err(|_| "the router's replica list is not JSON")?;
     let entry = list["models"]
@@ -1142,16 +1253,18 @@ fn replica_in_router_list(list: &[u8], model: &str, replica: &ReplicaEvidence) -
         let endorsed = endorsed
             .as_deref()
             .ok_or_else(|| format!("the replica's quote endorses no {label} key"))?;
-        if !listed[field].as_str().is_some_and(|key| key.eq_ignore_ascii_case(endorsed)) {
+        if !listed[field]
+            .as_str()
+            .is_some_and(|key| key.eq_ignore_ascii_case(endorsed))
+        {
             return Err(format!(
                 "the router lists replica {} with another {label} key than its quote endorses",
                 replica.host
             ));
         }
     }
-    let time = |value: &serde_json::Value| {
-        chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok()
-    };
+    let time =
+        |value: &serde_json::Value| chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok();
     let verification = &entry["verification"];
     let current = time(&verification["hosts"][&replica.host]["expires_at"])
         .zip(time(&verification["observed_at"]))
@@ -1170,9 +1283,12 @@ mod tests {
     use super::*;
 
     const TDX_DOC: &str = include_str!("../tests/fixtures/tinfoil/v3_replica_tdx_gemma4-31b.json");
-    const TDX_NONCE: &str = include_str!("../tests/fixtures/tinfoil/v3_replica_tdx_gemma4-31b.nonce");
-    const SNP_DOC: &str = include_str!("../tests/fixtures/tinfoil/v3_replica_snp_kimi-k3-1-pro.json");
-    const SNP_NONCE: &str = include_str!("../tests/fixtures/tinfoil/v3_replica_snp_kimi-k3-1-pro.nonce");
+    const TDX_NONCE: &str =
+        include_str!("../tests/fixtures/tinfoil/v3_replica_tdx_gemma4-31b.nonce");
+    const SNP_DOC: &str =
+        include_str!("../tests/fixtures/tinfoil/v3_replica_snp_kimi-k3-1-pro.json");
+    const SNP_NONCE: &str =
+        include_str!("../tests/fixtures/tinfoil/v3_replica_snp_kimi-k3-1-pro.nonce");
 
     fn nonce(hex_text: &str) -> [u8; 32] {
         hex::decode(hex_text.trim()).unwrap().try_into().unwrap()
@@ -1202,18 +1318,25 @@ mod tests {
         let doc = parse_document(TDX_DOC.as_bytes()).unwrap();
         let mut other = nonce(TDX_NONCE);
         other[0] ^= 1;
-        assert!(bind_challenge(&doc, &other).unwrap_err().contains("different nonce"));
+        assert!(bind_challenge(&doc, &other)
+            .unwrap_err()
+            .contains("different nonce"));
 
         let mut value = doc_value(TDX_DOC);
-        let mut material: serde_json::Value =
-            serde_json::from_slice(&B64.decode(value["crypto_material"].as_str().unwrap()).unwrap()).unwrap();
+        let mut material: serde_json::Value = serde_json::from_slice(
+            &B64.decode(value["crypto_material"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         material["items"][0]["data"] = "00".repeat(32).into();
         value["crypto_material"] = B64.encode(serde_json::to_vec(&material).unwrap()).into();
         assert!(bind_challenge(&doc_from(&value), &nonce(TDX_NONCE))
             .unwrap_err()
             .contains("crypto_material does not hash"));
 
-        let crypto = B64.decode(value["crypto_material"].as_str().unwrap()).unwrap();
+        let crypto = B64
+            .decode(value["crypto_material"].as_str().unwrap())
+            .unwrap();
         value["cpu_evidence"]["endorsed"]["crypto_material_hash"] =
             hex::encode(Sha256::digest(&crypto)).into();
         assert!(bind_challenge(&doc_from(&value), &nonce(TDX_NONCE))
@@ -1225,21 +1348,36 @@ mod tests {
     fn config_endorsement_verifies_under_the_pinned_registry_root() {
         for text in [TDX_DOC, SNP_DOC] {
             let doc = parse_document(text.as_bytes()).unwrap();
-            let endorsed =
-                verify_config_endorsement(doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2).unwrap()).unwrap();
+            let endorsed = verify_config_endorsement(
+                doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2)
+                    .unwrap(),
+            )
+            .unwrap();
             assert!(endorsed.name.starts_with("/tinfoil-inference/"));
             assert_eq!(endorsed.runtime.repo, RUNTIME_REPO);
         }
         let doc = parse_document(TDX_DOC.as_bytes()).unwrap();
-        let endorsed =
-            verify_config_endorsement(doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2).unwrap()).unwrap();
-        assert!(names_project(&endorsed.name, "tinfoil-inference/gemma4-31b"));
+        let endorsed = verify_config_endorsement(
+            doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(names_project(
+            &endorsed.name,
+            "tinfoil-inference/gemma4-31b"
+        ));
         assert!(!names_project(&endorsed.name, "tinfoil-inference/gemma4"));
-        assert!(!names_project(&endorsed.name, "tinfoil-inference/llama3-3-70b"));
+        assert!(!names_project(
+            &endorsed.name,
+            "tinfoil-inference/llama3-3-70b"
+        ));
         let facts = config_facts(&endorsed.bytes).unwrap();
         assert_eq!(facts.served_models, vec!["gemma4-31b"]);
         assert!(facts.images.iter().all(|i| i.contains("@sha256:")));
-        assert!(facts.model_weights.iter().any(|w| w.starts_with("google/gemma-4-31B-it@")));
+        assert!(facts
+            .model_weights
+            .iter()
+            .any(|w| w.starts_with("google/gemma-4-31B-it@")));
     }
 
     #[test]
@@ -1257,7 +1395,8 @@ mod tests {
 
         let mut swapped = base.clone();
         let mut config: serde_json::Value =
-            serde_json::from_slice(&B64.decode(base["config_base64"].as_str().unwrap()).unwrap()).unwrap();
+            serde_json::from_slice(&B64.decode(base["config_base64"].as_str().unwrap()).unwrap())
+                .unwrap();
         config["containers"][0]["image"] = "ghcr.io/attacker/vllm@sha256:00".into();
         swapped["config_base64"] = B64.encode(serde_json::to_vec(&config).unwrap()).into();
         assert!(verify_config_endorsement(&swapped)
@@ -1281,7 +1420,8 @@ mod tests {
         let mut resigned = base.clone();
         let envelope = &mut resigned["sigstore_bundle"]["dsseEnvelope"];
         let mut statement: serde_json::Value =
-            serde_json::from_slice(&B64.decode(envelope["payload"].as_str().unwrap()).unwrap()).unwrap();
+            serde_json::from_slice(&B64.decode(envelope["payload"].as_str().unwrap()).unwrap())
+                .unwrap();
         statement["subject"][0]["name"] = "/tinfoil-inference/other/v9.9.9".into();
         envelope["payload"] = B64.encode(serde_json::to_vec(&statement).unwrap()).into();
         assert!(verify_config_endorsement(&resigned)
@@ -1292,33 +1432,46 @@ mod tests {
     #[test]
     fn runtime_manifest_must_be_the_endorsed_one() {
         let doc = parse_document(TDX_DOC.as_bytes()).unwrap();
-        let endorsed =
-            verify_config_endorsement(doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2).unwrap()).unwrap();
+        let endorsed = verify_config_endorsement(
+            doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2)
+                .unwrap(),
+        )
+        .unwrap();
         let facts = config_facts(&endorsed.bytes).unwrap();
         let data = doc.collateral("runtime", RUNTIME_COLLATERAL_V1).unwrap();
-        let (manifest, _) = verify_runtime_manifest(data, &endorsed.runtime, &facts.cvm_version).unwrap();
+        let (manifest, _) =
+            verify_runtime_manifest(data, &endorsed.runtime, &facts.cvm_version).unwrap();
         assert_eq!(manifest.igvm.tdx_launch.mrtd.len(), TDX_MEASUREMENT_HEX_LEN);
 
         let mut other_pin = endorsed.runtime.clone();
         other_pin.tag = "v0.0.1".to_string();
-        assert!(verify_runtime_manifest(data, &other_pin, &facts.cvm_version)
-            .unwrap_err()
-            .contains("not the runtime the endorsed config pins"));
-        assert!(verify_runtime_manifest(data, &endorsed.runtime, "0.0.1@sha256:00")
-            .unwrap_err()
-            .contains("cvm-version"));
+        assert!(
+            verify_runtime_manifest(data, &other_pin, &facts.cvm_version)
+                .unwrap_err()
+                .contains("not the runtime the endorsed config pins")
+        );
+        assert!(
+            verify_runtime_manifest(data, &endorsed.runtime, "0.0.1@sha256:00")
+                .unwrap_err()
+                .contains("cvm-version")
+        );
         let mut tampered = data.clone();
         tampered["manifest_base64"] = B64.encode(b"{}").into();
-        assert!(verify_runtime_manifest(&tampered, &endorsed.runtime, &facts.cvm_version)
-            .unwrap_err()
-            .contains("does not hash"));
+        assert!(
+            verify_runtime_manifest(&tampered, &endorsed.runtime, &facts.cvm_version)
+                .unwrap_err()
+                .contains("does not hash")
+        );
     }
 
     #[test]
     fn snp_host_data_and_measurement_bind_config_and_runtime() {
         let doc = parse_document(SNP_DOC.as_bytes()).unwrap();
-        let endorsed =
-            verify_config_endorsement(doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2).unwrap()).unwrap();
+        let endorsed = verify_config_endorsement(
+            doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2)
+                .unwrap(),
+        )
+        .unwrap();
         let facts = config_facts(&endorsed.bytes).unwrap();
         let (manifest, _) = verify_runtime_manifest(
             doc.collateral("runtime", RUNTIME_COLLATERAL_V1).unwrap(),
@@ -1335,8 +1488,11 @@ mod tests {
     #[test]
     fn tdx_mrconfigid_binds_the_config() {
         let doc = parse_document(TDX_DOC.as_bytes()).unwrap();
-        let endorsed =
-            verify_config_endorsement(doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2).unwrap()).unwrap();
+        let endorsed = verify_config_endorsement(
+            doc.collateral("tinfoil-config", CONFIG_COLLATERAL_V2)
+                .unwrap(),
+        )
+        .unwrap();
         let quote = B64.decode(&doc.cpu_evidence.report_base64).unwrap();
         // The TD report body follows the 48-byte quote header; MRCONFIGID is at body offset 184.
         let mr_config_id = &quote[48 + 184..48 + 232];
@@ -1351,7 +1507,11 @@ mod tests {
         )
         .unwrap();
         (
-            root.fulcio_certs().unwrap().iter().map(|c| c.as_ref().to_vec()).collect(),
+            root.fulcio_certs()
+                .unwrap()
+                .iter()
+                .map(|c| c.as_ref().to_vec())
+                .collect(),
             root.rekor_keys()
                 .unwrap()
                 .into_iter()
@@ -1363,7 +1523,10 @@ mod tests {
     fn runtime_bundle_and_digest() -> (serde_json::Value, String) {
         let doc = parse_document(TDX_DOC.as_bytes()).unwrap();
         let data = doc.collateral("runtime", RUNTIME_COLLATERAL_V1).unwrap();
-        (data["sigstore_bundle"].clone(), data["digest"].as_str().unwrap().to_string())
+        (
+            data["sigstore_bundle"].clone(),
+            data["digest"].as_str().unwrap().to_string(),
+        )
     }
 
     #[test]
@@ -1378,18 +1541,26 @@ mod tests {
     fn runtime_provenance_rejects_wrong_repo_digest_and_log_entry() {
         let (fulcio, rekor) = offline_trust();
         let (bundle, digest) = runtime_bundle_and_digest();
-        assert!(verify_github_dsse(&bundle, &digest, "tinfoilsh/other", &fulcio, &rekor)
-            .unwrap_err()
-            .contains("not a tinfoilsh/other workflow"));
-        assert!(verify_github_dsse(&bundle, &"0".repeat(64), RUNTIME_REPO, &fulcio, &rekor)
-            .unwrap_err()
-            .contains("no signed subject"));
-        assert!(verify_github_dsse(&bundle, &digest, RUNTIME_REPO, &fulcio, &BTreeMap::new())
-            .unwrap_err()
-            .contains("signed entry timestamp"));
-        assert!(verify_github_dsse(&bundle, &digest, RUNTIME_REPO, &[], &rekor)
-            .unwrap_err()
-            .contains("Fulcio CA"));
+        assert!(
+            verify_github_dsse(&bundle, &digest, "tinfoilsh/other", &fulcio, &rekor)
+                .unwrap_err()
+                .contains("not a tinfoilsh/other workflow")
+        );
+        assert!(
+            verify_github_dsse(&bundle, &"0".repeat(64), RUNTIME_REPO, &fulcio, &rekor)
+                .unwrap_err()
+                .contains("no signed subject")
+        );
+        assert!(
+            verify_github_dsse(&bundle, &digest, RUNTIME_REPO, &fulcio, &BTreeMap::new())
+                .unwrap_err()
+                .contains("signed entry timestamp")
+        );
+        assert!(
+            verify_github_dsse(&bundle, &digest, RUNTIME_REPO, &[], &rekor)
+                .unwrap_err()
+                .contains("Fulcio CA")
+        );
     }
 
     #[test]
@@ -1402,7 +1573,11 @@ mod tests {
             .find(|c| c["id"].as_str().unwrap().starts_with("container:"))
             .unwrap()
             .clone();
-        let digest = container["id"].as_str().unwrap().trim_start_matches("container:sha256:").to_string();
+        let digest = container["id"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches("container:sha256:")
+            .to_string();
         let bundle = container["data"]["sigstore_bundle"].clone();
         let identity = container_identity(&bundle, &digest).unwrap();
         assert!(identity.starts_with("https://github.com/tinfoilsh/"));
@@ -1410,10 +1585,12 @@ mod tests {
         assert!(container_identity(&bundle, &"0".repeat(64)).is_err());
 
         let mut statement: serde_json::Value = serde_json::from_slice(
-            &B64.decode(bundle["dsseEnvelope"]["payload"].as_str().unwrap()).unwrap(),
+            &B64.decode(bundle["dsseEnvelope"]["payload"].as_str().unwrap())
+                .unwrap(),
         )
         .unwrap();
-        let workflow = &mut statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"];
+        let workflow =
+            &mut statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"];
         workflow["ref"] = "refs/pull/7/merge".into();
         let pr_identity = format!(
             "{}/{}@refs/pull/7/merge",
@@ -1422,7 +1599,8 @@ mod tests {
         );
         statement["predicate"]["runDetails"]["builder"]["id"] = pr_identity.into();
         let mut pr_bundle = bundle.clone();
-        pr_bundle["dsseEnvelope"]["payload"] = B64.encode(serde_json::to_vec(&statement).unwrap()).into();
+        pr_bundle["dsseEnvelope"]["payload"] =
+            B64.encode(serde_json::to_vec(&statement).unwrap()).into();
         assert!(container_identity(&pr_bundle, &digest)
             .unwrap_err()
             .contains("not built by"));
@@ -1435,13 +1613,21 @@ mod tests {
             {"image":"ghcr.io/tinfoilsh/a@sha256:11","command":["--served-model-name","m2"]},
             {"image":"ghcr.io/tinfoilsh/b@sha256:22"}]}"#;
         let facts = config_facts(config).unwrap();
-        assert_eq!(facts.images, vec!["ghcr.io/tinfoilsh/a@sha256:11", "ghcr.io/tinfoilsh/b@sha256:22"]);
+        assert_eq!(
+            facts.images,
+            vec![
+                "ghcr.io/tinfoilsh/a@sha256:11",
+                "ghcr.io/tinfoilsh/b@sha256:22"
+            ]
+        );
         assert_eq!(facts.served_models, vec!["m1", "m2"]);
     }
 
     #[test]
     fn replica_hosts_and_catalog_are_untrusted_input() {
-        assert!(is_replica_host("gemma4-31b-inf8-3.tinfoil.containers.tinfoil.dev"));
+        assert!(is_replica_host(
+            "gemma4-31b-inf8-3.tinfoil.containers.tinfoil.dev"
+        ));
         for bad in [
             "inference.tinfoil.sh",
             "evil.com/.containers.tinfoil.dev",
@@ -1453,7 +1639,10 @@ mod tests {
             assert!(!is_replica_host(bad), "{bad}");
         }
         let catalog = br#"{"m":{"project":"tinfoil-inference/m","hosts":["a.containers.tinfoil.dev","bad host","b.evil.com"]}}"#;
-        assert_eq!(catalog_hosts(catalog, "m").unwrap(), vec!["a.containers.tinfoil.dev"]);
+        assert_eq!(
+            catalog_hosts(catalog, "m").unwrap(),
+            vec!["a.containers.tinfoil.dev"]
+        );
         assert!(catalog_hosts(catalog, "other").is_err());
     }
 
@@ -1465,12 +1654,19 @@ mod tests {
             assert_eq!(hpke.map(|k| k.len()), Some(64));
         }
         let mut twice = doc_value(TDX_DOC);
-        let mut material: serde_json::Value =
-            serde_json::from_slice(&B64.decode(twice["crypto_material"].as_str().unwrap()).unwrap()).unwrap();
+        let mut material: serde_json::Value = serde_json::from_slice(
+            &B64.decode(twice["crypto_material"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         let extra = material["items"][0].clone();
         material["items"].as_array_mut().unwrap().push(extra);
         twice["crypto_material"] = B64.encode(serde_json::to_vec(&material).unwrap()).into();
-        assert_eq!(endorsed_keys(&doc_from(&twice)).0, None, "an ambiguous key is no key");
+        assert_eq!(
+            endorsed_keys(&doc_from(&twice)).0,
+            None,
+            "an ambiguous key is no key"
+        );
 
         let replica = ReplicaEvidence {
             host: "m-0.containers.tinfoil.dev".into(),
@@ -1497,7 +1693,10 @@ mod tests {
         };
         let listed = |project: &str, host: &str, tls: &str, hpke: &str, expires_at: &str| {
             let mut enclaves = serde_json::Map::new();
-            enclaves.insert(host.into(), serde_json::json!({"tls_key_fp": tls, "hpke_key": hpke}));
+            enclaves.insert(
+                host.into(),
+                serde_json::json!({"tls_key_fp": tls, "hpke_key": hpke}),
+            );
             let mut hosts = serde_json::Map::new();
             hosts.insert(host.into(), serde_json::json!({"expires_at": expires_at}));
             serde_json::to_vec(&serde_json::json!({"models": {"m": {
@@ -1525,7 +1724,10 @@ mod tests {
         ] {
             assert!(replica_in_router_list(&bad, "m", &replica).is_err());
         }
-        let keyless = ReplicaEvidence { hpke_key: None, ..replica.clone() };
+        let keyless = ReplicaEvidence {
+            hpke_key: None,
+            ..replica.clone()
+        };
         assert!(replica_in_router_list(&good, "m", &keyless).is_err());
     }
 
@@ -1561,13 +1763,22 @@ mod tests {
         assert_eq!(replica.provenance_gap(), None);
         replica.container_provenance[0].identity = None;
         replica.container_provenance[0].error = Some("rejected".into());
-        assert_eq!(replica.provenance_gap().as_deref(), Some("container img: rejected"));
+        assert_eq!(
+            replica.provenance_gap().as_deref(),
+            Some("container img: rejected")
+        );
         replica.runtime_provenance = None;
         replica.runtime_provenance_error = Some("no chain".into());
-        assert!(replica.provenance_gap().unwrap().starts_with("runtime manifest"));
+        assert!(replica
+            .provenance_gap()
+            .unwrap()
+            .starts_with("runtime manifest"));
         replica.container_provenance.clear();
         replica.runtime_provenance = Some("id".into());
         replica.runtime_provenance_error = None;
-        assert!(replica.provenance_gap().unwrap().contains("no container image"));
+        assert!(replica
+            .provenance_gap()
+            .unwrap()
+            .contains("no container image"));
     }
 }

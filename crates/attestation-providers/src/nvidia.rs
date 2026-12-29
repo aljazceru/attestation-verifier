@@ -8,7 +8,9 @@ use crate::error::VerifyError;
 pub mod eat;
 pub use eat::{verify_detached_eat, DetachedEatAppraisal, GpuAppraisal};
 
-pub(crate) async fn fetch_nras_jwks(client: &reqwest::Client) -> Result<serde_json::Value, VerifyError> {
+pub(crate) async fn fetch_nras_jwks(
+    client: &reqwest::Client,
+) -> Result<serde_json::Value, VerifyError> {
     let jwks_resp = client
         .get(NRAS_JWKS_URL)
         .send()
@@ -202,9 +204,10 @@ async fn try_nras_attest(
     let jwks_text = serde_json::to_string(&jwks).map_err(|e| VerifyError::NvidiaJwt {
         reason: format!("Failed to encode JWKS: {}", e),
     })?;
-    let core_jwks = core_nvidia::NrasJwks::from_json(&jwks_text).map_err(|e| VerifyError::NvidiaJwt {
-        reason: e.to_string(),
-    })?;
+    let core_jwks =
+        core_nvidia::NrasJwks::from_json(&jwks_text).map_err(|e| VerifyError::NvidiaJwt {
+            reason: e.to_string(),
+        })?;
     let facts = core_jwks
         .authenticate_overall(jwt_token)
         .map_err(|e| VerifyError::NvidiaJwt {
@@ -429,11 +432,17 @@ mod http_error_tests {
     fn retryable_nvidia_http_errors_are_transient() {
         for code in [429u16, 500, 502, 503] {
             let status = reqwest::StatusCode::from_u16(code).unwrap();
-            assert!(nvidia_http_error(status, "x".into()).is_transient(), "{code}");
+            assert!(
+                nvidia_http_error(status, "x".into()).is_transient(),
+                "{code}"
+            );
         }
         for code in [400u16, 401, 403, 404] {
             let status = reqwest::StatusCode::from_u16(code).unwrap();
-            assert!(!nvidia_http_error(status, "x".into()).is_transient(), "{code}");
+            assert!(
+                !nvidia_http_error(status, "x".into()).is_transient(),
+                "{code}"
+            );
         }
     }
 }
