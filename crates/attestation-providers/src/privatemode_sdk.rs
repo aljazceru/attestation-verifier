@@ -581,9 +581,9 @@ pub(crate) fn vcek_hwid(vcek: &x509_parser::certificate::X509Certificate) -> Opt
     let value = vcek_extension(vcek, &[4])?;
     // The chip id, with or without a DER OCTET STRING header: 64 bytes on Milan/Genoa, the
     // leading 8 bytes on Turin.
-    if value.len() == 66 && value[0] == 0x04 && value[1] == 0x40 {
-        Some(value[2..].to_vec())
-    } else if value.len() == 10 && value[0] == 0x04 && value[1] == 0x08 {
+    if (value.len() == 66 && value[0] == 0x04 && value[1] == 0x40)
+        || (value.len() == 10 && value[0] == 0x04 && value[1] == 0x08)
+    {
         Some(value[2..].to_vec())
     } else if value.len() == 64 || value.len() == 8 {
         Some(value.to_vec())
@@ -1849,7 +1849,7 @@ mod tests {
     fn transition_digest_depends_on_full_history() {
         let a = b"manifest-a".to_vec();
         let b = b"manifest-b".to_vec();
-        let single = transition_digest(&[a.clone()]);
+        let single = transition_digest(std::slice::from_ref(&a));
         let double = transition_digest(&[a.clone(), b.clone()]);
         let swapped = transition_digest(&[b, a]);
         assert_ne!(single, double);
@@ -2146,7 +2146,7 @@ mod tests {
         let key = generate_client_key();
         assert_eq!(key.len(), SECRET_CLIENT_KEY_LEN);
         let ek = &key[..1184];
-        for chunk in ek[..1152].chunks_exact(3) {
+        for chunk in ek[..1152].as_chunks::<3>().0 {
             let c0 = chunk[0] as u16 | (((chunk[1] & 0x0f) as u16) << 8);
             let c1 = (chunk[1] as u16 >> 4) | ((chunk[2] as u16) << 4);
             assert!(c0 < 3329 && c1 < 3329, "non-canonical ML-KEM encoding");
@@ -2204,7 +2204,10 @@ mod tests {
 
         let expected = hex::encode(sha256(&fixture("manifest.json")));
         assert_eq!(v.manifest_sha256, expected);
-        assert_eq!(v.evidence.manifest_release_sha256.as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            v.evidence.manifest_release_sha256.as_deref(),
+            Some(expected.as_str())
+        );
     }
 
     #[tokio::test]
@@ -2249,19 +2252,20 @@ mod tests {
     #[tokio::test]
     async fn manifest_release_resolution_timeout_leaves_the_fields_absent() {
         let (nonce, client_key) = fixture_key_material();
-        let v = verify_and_resolve(
-            &FixtureTransport,
-            "test-key",
-            false,
-            || nonce,
-            || client_key.clone(),
-            std::time::Duration::ZERO,
-            |_manifest_sha256, _timeout| async move {
-                std::future::pending::<ManifestRelease>().await
-            },
-        )
-        .await
-        .unwrap();
+        let v =
+            verify_and_resolve(
+                &FixtureTransport,
+                "test-key",
+                false,
+                || nonce,
+                || client_key.clone(),
+                std::time::Duration::ZERO,
+                |_manifest_sha256, _timeout| async move {
+                    std::future::pending::<ManifestRelease>().await
+                },
+            )
+            .await
+            .unwrap();
         assert!(!v.manifest_release_unmatched);
         assert!(v.evidence.manifest_release_tag.is_none());
         assert!(v.evidence.manifest_release_sha256.is_none());

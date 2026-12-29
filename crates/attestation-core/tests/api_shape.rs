@@ -15,7 +15,10 @@ fn sources() -> Vec<(String, String)> {
         }
     }
     let mut files = Vec::new();
-    walk(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    walk(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
     files.sort();
     files
         .into_iter()
@@ -59,19 +62,20 @@ fn no_caller_named_twins() {
     let twins: Vec<String> = sources()
         .iter()
         .flat_map(|(path, source)| {
-            source
-                .lines()
-                .enumerate()
-                .filter_map(move |(index, line)| {
-                    let name = public_fn_name(line)?;
-                    let stem = ["_sdk", "_monitor", "_relaxed"]
-                        .iter()
-                        .find_map(|suffix| name.strip_suffix(suffix))?;
-                    (!stem.is_empty()).then(|| format!("{path}:{}: {name}", index + 1))
-                })
+            source.lines().enumerate().filter_map(move |(index, line)| {
+                let name = public_fn_name(line)?;
+                let stem = ["_sdk", "_monitor", "_relaxed"]
+                    .iter()
+                    .find_map(|suffix| name.strip_suffix(suffix))?;
+                (!stem.is_empty()).then(|| format!("{path}:{}: {name}", index + 1))
+            })
         })
         .collect();
-    assert!(twins.is_empty(), "functions named after a caller:\n{}", twins.join("\n"));
+    assert!(
+        twins.is_empty(),
+        "functions named after a caller:\n{}",
+        twins.join("\n")
+    );
 }
 
 #[test]
@@ -86,21 +90,17 @@ fn shared_constants_defined_once() {
         attestation_core::tinfoil::SEV_SNP_GUEST_V2_FORMAT,
         "https://tinfoil.sh/predicate/sev-snp-guest/v2"
     );
-    let shared: [(&str, fn(&str, &str) -> bool); 4] = [
-        (
-            "the minimum size of a TDX quote",
-            |name, value| {
-                value == "48"
-                    && ((name.contains("TDX") && name.contains("QUOTE") && name.ends_with("BYTES"))
-                        || name == "MIN_QUOTE_BYTES")
-            },
-        ),
-        (
-            "the size of an SEV-SNP report",
-            |name, value| {
-                value == "1184" && ((name.contains("SNP") && name.contains("REPORT")) || name == "REPORT_BYTES")
-            },
-        ),
+    type ConstMatch = fn(&str, &str) -> bool;
+    let shared: [(&str, ConstMatch); 4] = [
+        ("the minimum size of a TDX quote", |name, value| {
+            value == "48"
+                && ((name.contains("TDX") && name.contains("QUOTE") && name.ends_with("BYTES"))
+                    || name == "MIN_QUOTE_BYTES")
+        }),
+        ("the size of an SEV-SNP report", |name, value| {
+            value == "1184"
+                && ((name.contains("SNP") && name.contains("REPORT")) || name == "REPORT_BYTES")
+        }),
         ("the tdx-guest/v2 format URL", |_, value| {
             value.contains("\"https://tinfoil.sh/predicate/tdx-guest/v2\"")
         }),

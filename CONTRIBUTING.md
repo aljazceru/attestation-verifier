@@ -6,8 +6,9 @@
 cargo test --workspace
 ```
 
-There is no CI on push. Run the tests locally before you open a pull request and paste the
-`test result:` lines into it.
+GitHub Actions runs formatting, Clippy, the full test suite and a release build on every
+push and pull request (`.github/workflows/ci.yml`). Run the same checks locally before you
+open a pull request.
 
 Rules for tests:
 

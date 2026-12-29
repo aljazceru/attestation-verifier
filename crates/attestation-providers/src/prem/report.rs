@@ -165,7 +165,16 @@ fn encode_tcb(tcb: &TcbJson, generation: Generation, field: &str) -> Result<[u8;
             let fmc = tcb.fmc.ok_or_else(|| VerifyError::SnpReport {
                 reason: format!("SNP {field} missing required FMC byte for Turin"),
             })?;
-            Ok([fmc, tcb.bootloader, tcb.tee, tcb.snp, 0, 0, 0, tcb.microcode])
+            Ok([
+                fmc,
+                tcb.bootloader,
+                tcb.tee,
+                tcb.snp,
+                0,
+                0,
+                0,
+                tcb.microcode,
+            ])
         }
         Generation::Venice => Err(VerifyError::SnpReport {
             reason: format!("SNP {field}: AMD Venice reports are not supported"),
@@ -175,9 +184,12 @@ fn encode_tcb(tcb: &TcbJson, generation: Generation, field: &str) -> Result<[u8;
 
 pub fn reconstruct_raw_snp_report(quote: &SevQuote) -> Result<[u8; SNP_REPORT_LEN], VerifyError> {
     let r = &quote.report;
-    if !matches!(r.version, 2 | 3 | 4 | 5) {
+    if !matches!(r.version, 2..=5) {
         return Err(VerifyError::SnpReport {
-            reason: format!("Unsupported SNP report version {} for raw reconstruction", r.version),
+            reason: format!(
+                "Unsupported SNP report version {} for raw reconstruction",
+                r.version
+            ),
         });
     }
 
@@ -190,7 +202,10 @@ pub fn reconstruct_raw_snp_report(quote: &SevQuote) -> Result<[u8; SNP_REPORT_LE
             }
             Generation::identify_cpu(quote.cpu_fam_id, quote.cpu_mod_id).map_err(|e| {
                 VerifyError::SnpReport {
-                    reason: format!("Unknown AMD CPU generation ({}, {}): {e}", quote.cpu_fam_id, quote.cpu_mod_id),
+                    reason: format!(
+                        "Unknown AMD CPU generation ({}, {}): {e}",
+                        quote.cpu_fam_id, quote.cpu_mod_id
+                    ),
                 }
             })?
         }
@@ -220,7 +235,10 @@ pub fn reconstruct_raw_snp_report(quote: &SevQuote) -> Result<[u8; SNP_REPORT_LE
 
     if r.version < 5 && (r.launch_mit_vector.is_some() || r.current_mit_vector.is_some()) {
         return Err(VerifyError::SnpReport {
-            reason: format!("SNP v{} report must not populate mitigation vectors", r.version),
+            reason: format!(
+                "SNP v{} report must not populate mitigation vectors",
+                r.version
+            ),
         });
     }
     if r.version >= 5 && (r.launch_mit_vector.is_none() || r.current_mit_vector.is_none()) {
@@ -318,7 +336,9 @@ fn verify_round_trip(
         && parsed.signature.s() == &r.signature.s;
     if !matches {
         return Err(VerifyError::SnpReport {
-            reason: "Reconstructed raw SNP report did not round-trip identically to Prem JSON fields".into(),
+            reason:
+                "Reconstructed raw SNP report did not round-trip identically to Prem JSON fields"
+                    .into(),
         });
     }
     Ok(())

@@ -228,7 +228,11 @@ fn amd_baseline_components(
     microcode_references: &[AmdReference],
 ) -> Vec<AmdBaselineComponent> {
     let mut components = vec![
-        appraise_amd_component(AmdBaselineComponentKind::Bootloader, svn(tcb.bootloader), &[]),
+        appraise_amd_component(
+            AmdBaselineComponentKind::Bootloader,
+            svn(tcb.bootloader),
+            &[],
+        ),
         appraise_amd_component(AmdBaselineComponentKind::Tee, tcb.tee, &[]),
         appraise_amd_component(AmdBaselineComponentKind::Snp, tcb.snp, snp_references),
         appraise_amd_component(
@@ -238,7 +242,11 @@ fn amd_baseline_components(
         ),
     ];
     if let Some(fmc) = tcb.fmc {
-        components.push(appraise_amd_component(AmdBaselineComponentKind::Fmc, fmc, &[]));
+        components.push(appraise_amd_component(
+            AmdBaselineComponentKind::Fmc,
+            fmc,
+            &[],
+        ));
     }
     components
 }
@@ -359,11 +367,7 @@ fn amd_baseline(
             &snp_references,
             &microcode_references,
         ),
-        launch: amd_baseline_components(
-            &report.launch_tcb,
-            &snp_references,
-            &microcode_references,
-        ),
+        launch: amd_baseline_components(&report.launch_tcb, &snp_references, &microcode_references),
     };
     // Spans all four sets: a current TCB at the latest level must not hide another set behind it.
     let sets = [
@@ -372,9 +376,8 @@ fn amd_baseline(
         ("committed", &tcbs.committed),
         ("launch", &tcbs.launch),
     ];
-    let is_below = |component: &AmdBaselineComponent| {
-        component.verdict == AmdBaselineComponentVerdict::Below
-    };
+    let is_below =
+        |component: &AmdBaselineComponent| component.verdict == AmdBaselineComponentVerdict::Below;
     let current = &tcbs.current;
     let verdict = if sets.iter().any(|(_, set)| set.iter().any(is_below)) {
         AmdBaselineVerdict::Behind
@@ -463,10 +466,7 @@ pub struct VerifiedPlatformEndorsements {
 }
 
 /// Components of `tcb` below `minimum`. A minimum component the report lacks counts as below.
-fn endorsed_tcb_unmet(
-    minimum: &EndorsedTcb,
-    tcb: &sev::firmware::host::TcbVersion,
-) -> Vec<String> {
+fn endorsed_tcb_unmet(minimum: &EndorsedTcb, tcb: &sev::firmware::host::TcbVersion) -> Vec<String> {
     [
         ("fmc", tcb.fmc, minimum.fmc_spl),
         ("bl", tcb.bootloader, Some(minimum.bl_spl)),
@@ -497,9 +497,11 @@ impl VerifiedPlatformEndorsements {
         let bytes = serde_json::to_vec(predicate).map_err(|e| VerifyError::Decode {
             reason: format!("Invalid platform endorsements predicate: {e}"),
         })?;
-        let parsed = core_snp::parse_platform_endorsements_predicate(&bytes, tag.into())
-            .map_err(|e| VerifyError::Decode {
-                reason: e.to_string(),
+        let parsed =
+            core_snp::parse_platform_endorsements_predicate(&bytes, tag.into()).map_err(|e| {
+                VerifyError::Decode {
+                    reason: e.to_string(),
+                }
             })?;
         Ok(Self {
             tag: parsed.tag,
@@ -954,12 +956,10 @@ async fn enforce_amd_crl(
     let url = format!("https://kdsintf.amd.com/vcek/v1/{product_name}/crl");
     let crl_der = match fetch_amd_crl(&url, backend_id).await {
         Ok(der) => der,
-        Err(fetch_err) => {
-            match cached_unexpired_crl(product_name) {
-                Some(der) => der,
-                None => return Err(fetch_err),
-            }
-        }
+        Err(fetch_err) => match cached_unexpired_crl(product_name) {
+            Some(der) => der,
+            None => return Err(fetch_err),
+        },
     };
     let next_update_unix = check_amd_crl_der(&crl_der, ark_der, ask_der, vcek_der)?;
     cache_crl(product_name, &crl_der, next_update_unix);
@@ -1386,7 +1386,10 @@ fn check_turin_tcb(report: &AttestationReport, policy: &SnpPolicy) -> SnpTcbAppr
                     "{label} TCB below minimum: bl={} tee={} snp={} ucode={} \
                      ({variant} microcode minimum {minimum:#04x} per AMD-SB-3027, \
                      rated Low by AMD)",
-                    svn(tcb.bootloader), tcb.tee, tcb.snp, svn(tcb.microcode),
+                    svn(tcb.bootloader),
+                    tcb.tee,
+                    tcb.snp,
+                    svn(tcb.microcode),
                 )
             });
             SnpTcbAppraisal {
@@ -1414,7 +1417,10 @@ fn unmet_bulletins(tcb: &sev::firmware::host::TcbVersion, entry: &SnpVariantTcb)
             if minimum.snp.is_some_and(|floor| tcb.snp < floor) {
                 gaps.push(format!("snp >= {:#04x}", minimum.snp.unwrap_or_default()));
             }
-            if minimum.microcode.is_some_and(|floor| svn(tcb.microcode) < floor) {
+            if minimum
+                .microcode
+                .is_some_and(|floor| svn(tcb.microcode) < floor)
+            {
                 gaps.push(format!(
                     "microcode >= {:#04x}",
                     minimum.microcode.unwrap_or_default()
@@ -1499,7 +1505,9 @@ fn apply_endorsed_minimum_tcb(
         return;
     }
     if minimums.tcb.fmc_spl.is_none()
-        || minimums.launch_tcb.is_some_and(|launch| launch.fmc_spl.is_none())
+        || minimums
+            .launch_tcb
+            .is_some_and(|launch| launch.fmc_spl.is_none())
     {
         return;
     }
@@ -1590,8 +1598,7 @@ pub(crate) fn check_snp_policy(
     match endorsement {
         PlatformEndorsement::Verified(endorsements) => {
             let chip_id_hex = hex::encode(report.chip_id);
-            if let Some((policy_name, expected)) =
-                endorsements.expected_platform_info(&chip_id_hex)
+            if let Some((policy_name, expected)) = endorsements.expected_platform_info(&chip_id_hex)
             {
                 let mismatches = platform_info_mismatches(report, expected);
                 if !mismatches.is_empty() {
@@ -1711,9 +1718,8 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_vcek_response_is_refused() {
-        let (addr, _requests) = serve_once(
-            "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n",
-        );
+        let (addr, _requests) =
+            serve_once("HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n");
         let response = amd_kds_client()
             .unwrap()
             .get(format!("http://{addr}/vcek"))
@@ -1844,13 +1850,13 @@ mod tests {
         let vcek = include_bytes!("../tests/fixtures/snp/turin-vcek.der");
         let (ark, ask) = turin_ca_der();
 
-        let mut wrong_chip = report.clone();
+        let mut wrong_chip = report;
         wrong_chip.chip_id[0] ^= 0xff;
         let err = check_snp_endorsement_der(&ark, &ask, vcek, &wrong_chip)
             .expect_err("Turin VCEK must not endorse another chip");
         assert!(matches!(err, VerifyError::Policy { .. }), "{err}");
 
-        let mut wrong_fmc = report.clone();
+        let mut wrong_fmc = report;
         wrong_fmc.reported_tcb.fmc = Some(2);
         let err = check_snp_endorsement_der(&ark, &ask, vcek, &wrong_fmc)
             .expect_err("Turin VCEK must match the report FMC SVN");
@@ -1876,7 +1882,6 @@ mod tests {
         assert_eq!(parse_retry_after_seconds("7"), Some(Duration::from_secs(7)));
     }
 
-
     fn turin_policy() -> SnpPolicy {
         SnpPolicy {
             require_tsme: true,
@@ -1900,8 +1905,13 @@ mod tests {
             (report.cpuid_fam_id, report.cpuid_mod_id, report.cpuid_step),
             (Some(0x1a), Some(0x02), Some(1))
         );
-        let err = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
-            .expect_err("TSME off must fail for Turin exactly as on main");
+        let err = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect_err("TSME off must fail for Turin exactly as on main");
         assert_eq!(
             err.to_string(),
             "Policy check failed: Platform TSME disabled"
@@ -1926,10 +1936,7 @@ mod tests {
     ) -> VerifiedPlatformEndorsements {
         VerifiedPlatformEndorsements {
             tag: "platform-v0.1.15".to_string(),
-            machines: HashMap::from([(
-                hex::encode(report.chip_id),
-                policy_name.to_string(),
-            )]),
+            machines: HashMap::from([(hex::encode(report.chip_id), policy_name.to_string())]),
             policies: HashMap::from([(policy_name.to_string(), platform_info)]),
             minimum_tcbs: HashMap::new(),
         }
@@ -1938,8 +1945,7 @@ mod tests {
     #[test]
     fn turin_report_endorsed_tsme_off_policy_passes_platform_check() {
         let report = turin_report();
-        let endorsements =
-            endorsements_for(&report, "amd-turin-prod", turin_prod_platform_info());
+        let endorsements = endorsements_for(&report, "amd-turin-prod", turin_prod_platform_info());
         let appraisal = check_snp_policy(
             &report,
             &turin_policy(),
@@ -1956,8 +1962,7 @@ mod tests {
         let report = turin_report();
         let mut expected = turin_prod_platform_info();
         expected.tsme_enabled = Some(true);
-        let endorsements =
-            endorsements_for(&report, "amd-turin-prod-tsme", expected);
+        let endorsements = endorsements_for(&report, "amd-turin-prod-tsme", expected);
         let err = check_snp_policy(
             &report,
             &turin_policy(),
@@ -2038,7 +2043,10 @@ mod tests {
         let reason = appraisal
             .not_proven
             .expect("TSME off with no endorsement verdict is not proven");
-        assert!(reason.contains("platform endorsement unavailable"), "{reason}");
+        assert!(
+            reason.contains("platform endorsement unavailable"),
+            "{reason}"
+        );
     }
 
     #[test]
@@ -2054,7 +2062,6 @@ mod tests {
         )
         .expect("TSME on passes regardless of the endorsement artifact");
     }
-
 
     fn recorded_predicate() -> serde_json::Value {
         serde_json::from_str(include_str!(
@@ -2112,7 +2119,9 @@ mod tests {
             let appraisal = appraise_turin(&report, &predicate);
             assert_eq!(appraisal.not_proven, None);
             assert_eq!(appraisal.out_of_date, None);
-            let basis = appraisal.endorsed_minimum.expect("credited on the endorsed minimum");
+            let basis = appraisal
+                .endorsed_minimum
+                .expect("credited on the endorsed minimum");
             assert!(basis.contains("Tinfoil-endorsed minimum"), "{basis}");
             assert!(basis.contains("not AMD-published"), "{basis}");
             assert!(basis.contains("amd-turin-prod"), "{basis}");
@@ -2147,7 +2156,10 @@ mod tests {
                     .out_of_date
                     .unwrap_or_else(|| panic!("{which} {component} below must be out of date"));
                 assert!(reason.contains("Tinfoil-endorsed minimum"), "{reason}");
-                assert!(reason.contains(which) && reason.contains(component), "{reason}");
+                assert!(
+                    reason.contains(which) && reason.contains(component),
+                    "{reason}"
+                );
                 assert!(!reason.contains(';'), "{reason}");
             }
         }
@@ -2169,19 +2181,34 @@ mod tests {
         .expect("matches the endorsed platform policy");
         assert!(today.not_proven.is_some());
 
-        let edits: [(&str, fn(&mut serde_json::Value)); 7] = [
+        type JsonEdit = fn(&mut serde_json::Value);
+        let edits: [(&str, JsonEdit); 7] = [
             ("minimum_tcb absent", |snp| {
                 snp.as_object_mut().unwrap().remove("minimum_tcb");
             }),
-            ("minimum_tcb null", |snp| snp["minimum_tcb"] = serde_json::Value::Null),
-            ("minimum_tcb not an object", |snp| snp["minimum_tcb"] = "1.2.3".into()),
-            ("component missing", |snp| {
-                snp["minimum_tcb"].as_object_mut().unwrap().remove("snp_spl");
+            ("minimum_tcb null", |snp| {
+                snp["minimum_tcb"] = serde_json::Value::Null
             }),
-            ("component out of range", |snp| snp["minimum_tcb"]["ucode_spl"] = 300.into()),
-            ("unknown component", |snp| snp["minimum_tcb"]["future_spl"] = 1.into()),
+            ("minimum_tcb not an object", |snp| {
+                snp["minimum_tcb"] = "1.2.3".into()
+            }),
+            ("component missing", |snp| {
+                snp["minimum_tcb"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("snp_spl");
+            }),
+            ("component out of range", |snp| {
+                snp["minimum_tcb"]["ucode_spl"] = 300.into()
+            }),
+            ("unknown component", |snp| {
+                snp["minimum_tcb"]["future_spl"] = 1.into()
+            }),
             ("no FMC minimum on Turin", |snp| {
-                snp["minimum_tcb"].as_object_mut().unwrap().remove("fmc_spl");
+                snp["minimum_tcb"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("fmc_spl");
             }),
         ];
         for (case, edit) in edits {
@@ -2228,7 +2255,9 @@ mod tests {
         }
         let appraisal = appraise_turin(&turin, &predicate);
         assert_eq!(appraisal.endorsed_minimum, None);
-        let reason = appraisal.out_of_date.expect("below AMD-SB-3027 for Turin C1");
+        let reason = appraisal
+            .out_of_date
+            .expect("below AMD-SB-3027 for Turin C1");
         assert!(reason.contains("AMD-SB-3027"), "{reason}");
         assert!(!reason.contains("Tinfoil"), "{reason}");
 
@@ -2264,10 +2293,9 @@ mod tests {
         }
         let appraisal = genoa(&behind);
         assert!(
-            appraisal
-                .out_of_date
-                .as_deref()
-                .is_some_and(|reason| reason.contains("AMD-SB-3027 (Low) requires microcode >= 0x56")),
+            appraisal.out_of_date.as_deref().is_some_and(
+                |reason| reason.contains("AMD-SB-3027 (Low) requires microcode >= 0x56")
+            ),
             "{appraisal:?}"
         );
 
@@ -2279,7 +2307,6 @@ mod tests {
             assert_eq!(genoa(&report), without_endorsed_minimum(&report));
         }
     }
-
 
     fn baseline_component<'a>(
         baseline: &'a AmdBaseline,
@@ -2319,7 +2346,10 @@ mod tests {
         assert_eq!(baseline.verdict, AmdBaselineVerdict::Behind);
         assert_eq!(baseline.generation, "Turin");
         assert_eq!(baseline.variant.as_deref(), Some("Turin C1"));
-        assert_eq!(baseline.summary, "behind AMD latest: snp 5 < 8 (AMD-SB-3059)");
+        assert_eq!(
+            baseline.summary,
+            "behind AMD latest: snp 5 < 8 (AMD-SB-3059)"
+        );
 
         let snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
         assert_eq!((snp.actual, snp.reference), (5, Some(8)));
@@ -2350,7 +2380,11 @@ mod tests {
             let component = baseline_component(&baseline, "current", kind);
             assert_eq!(component.reference, None, "{kind:?}");
             assert_eq!(component.source, None, "{kind:?}");
-            assert_eq!(component.verdict, AmdBaselineComponentVerdict::Unknown, "{kind:?}");
+            assert_eq!(
+                component.verdict,
+                AmdBaselineComponentVerdict::Unknown,
+                "{kind:?}"
+            );
             assert_eq!(unmet_of(component), Vec::new(), "{kind:?}");
         }
     }
@@ -2373,7 +2407,10 @@ mod tests {
             &baseline.tcbs.committed,
             &baseline.tcbs.launch,
         ];
-        assert!(sets.iter().all(|set| set.len() == 5), "four sets, five components each");
+        assert!(
+            sets.iter().all(|set| set.len() == 5),
+            "four sets, five components each"
+        );
 
         let launch_snp = baseline_component(&baseline, "launch", AmdBaselineComponentKind::Snp);
         assert_eq!(launch_snp.actual, 0);
@@ -2391,7 +2428,10 @@ mod tests {
         let launch_microcode =
             baseline_component(&baseline, "launch", AmdBaselineComponentKind::Microcode);
         assert_eq!(launch_microcode.actual, 81);
-        assert_eq!(launch_microcode.verdict, AmdBaselineComponentVerdict::AtOrAbove);
+        assert_eq!(
+            launch_microcode.verdict,
+            AmdBaselineComponentVerdict::AtOrAbove
+        );
 
         let current_snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
         assert_eq!(current_snp.actual, 5);
@@ -2501,13 +2541,20 @@ mod tests {
         let baseline = amd_baseline(&report, &turin_policy(), Generation::Genoa);
         assert_eq!(baseline.verdict, AmdBaselineVerdict::Behind);
         assert_eq!(baseline.variant.as_deref(), Some("Genoa B1"));
-        assert_eq!(baseline.summary, "behind AMD latest: snp 27 < 30 (AMD-SB-3059)");
+        assert_eq!(
+            baseline.summary,
+            "behind AMD latest: snp 27 < 30 (AMD-SB-3059)"
+        );
 
         let snp = baseline_component(&baseline, "current", AmdBaselineComponentKind::Snp);
         assert_eq!((snp.actual, snp.reference), (27, Some(30)));
         assert_eq!(
             unmet_of(snp),
-            vec![("AMD-SB-3059", 30), ("AMD-SB-3037", 29), ("AMD-SB-3038", 29)]
+            vec![
+                ("AMD-SB-3059", 30),
+                ("AMD-SB-3037", 29),
+                ("AMD-SB-3038", 29)
+            ]
         );
 
         let microcode =
@@ -2526,7 +2573,10 @@ mod tests {
                 .all(|component| component.component != AmdBaselineComponentKind::Fmc),
             "a pre-Turin report carries no fmc component"
         );
-        for kind in [AmdBaselineComponentKind::Bootloader, AmdBaselineComponentKind::Tee] {
+        for kind in [
+            AmdBaselineComponentKind::Bootloader,
+            AmdBaselineComponentKind::Tee,
+        ] {
             assert_eq!(
                 baseline_component(&baseline, "current", kind).verdict,
                 AmdBaselineComponentVerdict::Unknown
@@ -2554,8 +2604,10 @@ mod tests {
     #[test]
     fn snp_result_serializes_amd_baseline_and_omits_it_when_absent() {
         let baseline = amd_baseline(&turin_report(), &turin_policy(), Generation::Turin);
-        let mut result = SnpVerificationResult::default();
-        result.amd_baseline = Some(baseline);
+        let mut result = SnpVerificationResult {
+            amd_baseline: Some(baseline),
+            ..SnpVerificationResult::default()
+        };
         let json = serde_json::to_value(&result).expect("result serializes");
         let stored = &json["amd_baseline"];
         assert_eq!(stored["verdict"], serde_json::json!("behind"));
@@ -2565,16 +2617,35 @@ mod tests {
             assert!(stored.as_object().unwrap().contains_key(key), "{key}");
         }
         for set in ["current", "reported", "committed", "launch"] {
-            assert!(stored["tcbs"].as_object().unwrap().contains_key(set), "{set}");
-        }
-        for key in ["component", "actual", "reference", "source", "verdict", "unmet_bulletins"] {
             assert!(
-                stored["tcbs"]["current"][0].as_object().unwrap().contains_key(key),
+                stored["tcbs"].as_object().unwrap().contains_key(set),
+                "{set}"
+            );
+        }
+        for key in [
+            "component",
+            "actual",
+            "reference",
+            "source",
+            "verdict",
+            "unmet_bulletins",
+        ] {
+            assert!(
+                stored["tcbs"]["current"][0]
+                    .as_object()
+                    .unwrap()
+                    .contains_key(key),
                 "{key}"
             );
         }
-        assert_eq!(stored["tcbs"]["current"][1]["component"], serde_json::json!("tee"));
-        assert_eq!(stored["tcbs"]["current"][2]["verdict"], serde_json::json!("below"));
+        assert_eq!(
+            stored["tcbs"]["current"][1]["component"],
+            serde_json::json!("tee")
+        );
+        assert_eq!(
+            stored["tcbs"]["current"][2]["verdict"],
+            serde_json::json!("below")
+        );
         assert_eq!(
             stored["tcbs"]["current"][2]["unmet_bulletins"][0],
             serde_json::json!({"bulletin": "AMD-SB-3059", "value": 8})
@@ -2636,7 +2707,9 @@ mod tests {
         );
 
         assert!(
-            endorsements.expected_platform_info(&"ff".repeat(64)).is_none(),
+            endorsements
+                .expected_platform_info(&"ff".repeat(64))
+                .is_none(),
             "an unlisted chip resolves to nothing"
         );
     }
@@ -2700,10 +2773,17 @@ mod tests {
     fn turin_report_with_tsme_on_and_minimum_ucode_is_not_proven_not_failed() {
         let report = turin_report_with_tsme_on();
         assert!(report.plat_info.tsme_enabled());
-        let appraisal = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
-            .expect("Turin report at the published microcode minimum must not fail");
+        let appraisal = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("Turin report at the published microcode minimum must not fail");
         assert_eq!(appraisal.out_of_date, None);
-        let reason = appraisal.not_proven.expect("Turin TCB is not fully provable");
+        let reason = appraisal
+            .not_proven
+            .expect("Turin TCB is not fully provable");
         assert!(
             reason.contains(
                 "no Turin bootloader/TEE/SNP/FMC minimum is enforced \
@@ -2719,10 +2799,15 @@ mod tests {
         let mut report = turin_report_with_tsme_on();
         report.current_tcb.microcode = Some(0x50);
         report.reported_tcb.microcode = Some(0x50);
-        let reason = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
-            .expect("a stale microcode is not a policy rejection")
-            .out_of_date
-            .expect("microcode 0x50 is below the Turin C1 minimum");
+        let reason = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a stale microcode is not a policy rejection")
+        .out_of_date
+        .expect("microcode 0x50 is below the Turin C1 minimum");
         assert!(
             reason.contains("Current TCB below minimum: bl=3 tee=2 snp=5 ucode=80"),
             "{reason}"
@@ -2734,16 +2819,26 @@ mod tests {
 
         let mut report = turin_report_with_tsme_on();
         report.reported_tcb.microcode = Some(0x50);
-        let reason = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
-            .expect("a stale reported microcode is not a policy rejection")
-            .out_of_date
-            .expect("a reported TCB below the minimum is out of date");
+        let reason = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a stale reported microcode is not a policy rejection")
+        .out_of_date
+        .expect("a reported TCB below the minimum is out of date");
         assert!(reason.contains("Reported TCB below minimum"), "{reason}");
 
         let mut report = turin_report();
         report.current_tcb.microcode = Some(0x50);
-        let err = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
-            .expect_err("TSME off is a policy rejection");
+        let err = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect_err("TSME off is a policy rejection");
         assert!(err.to_string().contains("Platform TSME disabled"), "{err}");
     }
 
@@ -2753,8 +2848,13 @@ mod tests {
         report.cpuid_mod_id = Some(0x10);
         report.current_tcb.microcode = Some(0x4E);
         report.reported_tcb.microcode = Some(0x4E);
-        let appraisal = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
-            .expect("Dense B0 at its published minimum must not fail");
+        let appraisal = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("Dense B0 at its published minimum must not fail");
         assert_eq!(appraisal.out_of_date, None);
         assert!(appraisal
             .not_proven
@@ -2762,10 +2862,15 @@ mod tests {
             .contains("no Turin bootloader/TEE/SNP/FMC minimum is enforced"));
 
         report.current_tcb.microcode = Some(0x4D);
-        let reason = check_snp_policy(&report, &turin_policy(), Some(Generation::Turin), PlatformEndorsement::NotApplicable)
-            .expect("a stale microcode is not a policy rejection")
-            .out_of_date
-            .expect("microcode 0x4D is below the Turin Dense B0 minimum");
+        let reason = check_snp_policy(
+            &report,
+            &turin_policy(),
+            Some(Generation::Turin),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a stale microcode is not a policy rejection")
+        .out_of_date
+        .expect("microcode 0x4D is below the Turin Dense B0 minimum");
         assert!(
             reason.contains("Turin Dense B0 microcode minimum 0x4e per AMD-SB-3027"),
             "{reason}"
@@ -2775,8 +2880,13 @@ mod tests {
     #[test]
     fn turin_unknown_variant_and_unknown_generation_are_not_proven_not_failed() {
         let not_proven = |report: &AttestationReport, generation: Option<Generation>| {
-            let appraisal = check_snp_policy(report, &turin_policy(), generation, PlatformEndorsement::NotApplicable)
-                .expect("an unpublished variant must not fail");
+            let appraisal = check_snp_policy(
+                report,
+                &turin_policy(),
+                generation,
+                PlatformEndorsement::NotApplicable,
+            )
+            .expect("an unpublished variant must not fail");
             assert_eq!(appraisal.out_of_date, None);
             appraisal.not_proven.expect("TCB is not fully provable")
         };
@@ -2819,19 +2929,32 @@ mod tests {
             (Some(0x19), Some(0x11), Some(1))
         );
         assert_eq!(
-            check_snp_policy(&report, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-                .expect("the Genoa fixture meets every published minimum"),
+            check_snp_policy(
+                &report,
+                &policy,
+                Some(Generation::Genoa),
+                PlatformEndorsement::NotApplicable
+            )
+            .expect("the Genoa fixture meets every published minimum"),
             SnpTcbAppraisal::default(),
             "a variant at AMD's published level carries no out-of-date or not-proven reason"
         );
 
         let mut behind = genoa_router_report();
         set_tcb(&mut behind, 0x17, 0x54);
-        let reason = check_snp_policy(&behind, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect("a platform behind AMD's level is not a policy rejection")
-            .out_of_date
-            .expect("microcode 0x54 is below AMD-SB-3027 for Genoa B1");
-        assert!(reason.starts_with("Genoa B1 platform TCB is below"), "{reason}");
+        let reason = check_snp_policy(
+            &behind,
+            &policy,
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a platform behind AMD's level is not a policy rejection")
+        .out_of_date
+        .expect("microcode 0x54 is below AMD-SB-3027 for Genoa B1");
+        assert!(
+            reason.starts_with("Genoa B1 platform TCB is below"),
+            "{reason}"
+        );
         assert!(
             reason.contains("AMD-SB-3027 (Low) requires microcode >= 0x56"),
             "{reason}"
@@ -2847,10 +2970,15 @@ mod tests {
 
         let mut pre_entrysign = genoa_router_report();
         set_tcb(&mut pre_entrysign, 0x15, 0x48);
-        let reason = check_snp_policy(&pre_entrysign, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect("a platform behind AMD's level is not a policy rejection")
-            .out_of_date
-            .expect("below AMD-SB-3019");
+        let reason = check_snp_policy(
+            &pre_entrysign,
+            &policy,
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a platform behind AMD's level is not a policy rejection")
+        .out_of_date
+        .expect("below AMD-SB-3019");
         assert!(
             reason.contains("AMD-SB-3019 (High) requires snp >= 0x17 and microcode >= 0x54"),
             "{reason}"
@@ -2867,10 +2995,15 @@ mod tests {
 
         let mut reported_below = genoa_router_report();
         reported_below.reported_tcb.microcode = Some(0x54);
-        let reason = check_snp_policy(&reported_below, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect("a platform behind AMD's level is not a policy rejection")
-            .out_of_date
-            .expect("a reported TCB below the minimum is out of date");
+        let reason = check_snp_policy(
+            &reported_below,
+            &policy,
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a platform behind AMD's level is not a policy rejection")
+        .out_of_date
+        .expect("a reported TCB below the minimum is out of date");
         assert!(reason.contains("reported TCB reports"), "{reason}");
 
         for (model, stepping, snp, microcode) in [
@@ -2889,8 +3022,13 @@ mod tests {
                 Generation::Genoa
             };
             assert_eq!(
-                check_snp_policy(&variant, &policy, Some(generation), PlatformEndorsement::NotApplicable)
-                    .expect("a fully patched variant is not rejected"),
+                check_snp_policy(
+                    &variant,
+                    &policy,
+                    Some(generation),
+                    PlatformEndorsement::NotApplicable
+                )
+                .expect("a fully patched variant is not rejected"),
                 SnpTcbAppraisal::default(),
                 "model {model:#04x} stepping {stepping} at AMD's published level"
             );
@@ -2898,8 +3036,13 @@ mod tests {
 
         let mut unknown = genoa_router_report();
         unknown.cpuid_step = Some(3);
-        let appraisal = check_snp_policy(&unknown, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect("an unlisted variant must not fail");
+        let appraisal = check_snp_policy(
+            &unknown,
+            &policy,
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("an unlisted variant must not fail");
         assert_eq!(appraisal.out_of_date, None);
         assert!(appraisal.not_proven.expect("not proven").contains(
             "No AMD-published TCB minimum is configured for CPUID family=0x19 model=0x11 \
@@ -2920,8 +3063,13 @@ mod tests {
             reported_tcb: tcb,
             ..AttestationReport::default()
         };
-        let appraisal = check_snp_policy(&legacy, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect("a report without CPUID fields must not fail");
+        let appraisal = check_snp_policy(
+            &legacy,
+            &policy,
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("a report without CPUID fields must not fail");
         assert_eq!(appraisal.out_of_date, None);
         assert!(appraisal
             .not_proven
@@ -2930,14 +3078,24 @@ mod tests {
 
         let mut no_tsme = genoa_router_report();
         no_tsme.plat_info = <sev::firmware::guest::PlatformInfo as From<u64>>::from(0);
-        check_snp_policy(&no_tsme, &policy, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect("TSME off passes the default policy");
+        check_snp_policy(
+            &no_tsme,
+            &policy,
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect("TSME off passes the default policy");
         let strict = SnpPolicy {
             require_tsme: true,
             ..SnpPolicy::default()
         };
-        let err = check_snp_policy(&no_tsme, &strict, Some(Generation::Genoa), PlatformEndorsement::NotApplicable)
-            .expect_err("require_tsme rejects TSME off");
+        let err = check_snp_policy(
+            &no_tsme,
+            &strict,
+            Some(Generation::Genoa),
+            PlatformEndorsement::NotApplicable,
+        )
+        .expect_err("require_tsme rejects TSME off");
         assert!(err.to_string().contains("Platform TSME disabled"), "{err}");
     }
 
@@ -3021,10 +3179,16 @@ mod tests {
         let key = rcgen::KeyPair::from_pem(TEST_KEY_A_PEM).unwrap();
         let ark = ca_params("AMD ARK test", 1).self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap(),
+            )
             .unwrap();
         let vcek = leaf_params("AMD VCEK test", 3, chip_id, spl)
-            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap())
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap(),
+            )
             .unwrap();
         SyntheticChain { ark, ask, vcek }
     }
@@ -3034,9 +3198,11 @@ mod tests {
         reported_tcb: [u8; 4],
         current_tcb: [u8; 4],
     ) -> AttestationReport {
-        let mut report = AttestationReport::default();
-        report.version = 2;
-        report.chip_id = *chip_id;
+        let mut report = AttestationReport {
+            version: 2,
+            chip_id: *chip_id,
+            ..AttestationReport::default()
+        };
         report.current_tcb.bootloader = Some(current_tcb[0]);
         report.current_tcb.tee = current_tcb[1];
         report.current_tcb.snp = current_tcb[2];
@@ -3095,13 +3261,21 @@ mod tests {
         let key = rcgen::KeyPair::from_pem(TEST_KEY_A_PEM).unwrap();
         let ark = ca_params("AMD ARK test", 1).self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap(),
+            )
             .unwrap();
         let report = test_report(&chip_id, [1, 2, 3, 4], [1, 2, 3, 4]);
 
         let mut expired = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4]);
         expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
-        let vcek = expired.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap()).unwrap();
+        let vcek = expired
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap(),
+            )
+            .unwrap();
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
             .expect_err("expired VCEK must be rejected");
         assert!(matches!(err, VerifyError::Certificate { .. }));
@@ -3109,7 +3283,12 @@ mod tests {
         let mut future = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4]);
         future.not_before = rcgen::date_time_ymd(2030, 1, 1);
         future.not_after = rcgen::date_time_ymd(2060, 1, 1);
-        let vcek = future.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap()).unwrap();
+        let vcek = future
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap(),
+            )
+            .unwrap();
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
             .expect_err("future VCEK must be rejected");
         assert!(matches!(err, VerifyError::Certificate { .. }));
@@ -3155,11 +3334,17 @@ mod tests {
         let key = rcgen::KeyPair::from_pem(TEST_KEY_A_PEM).unwrap();
         let ark = ca_params("AMD ARK test", 1).self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap(),
+            )
             .unwrap();
         let rogue_ca = ca_params("Rogue CA", 9).self_signed(&key).unwrap();
         let vcek = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4])
-            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(rogue_ca.der(), &key).unwrap())
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(rogue_ca.der(), &key).unwrap(),
+            )
             .unwrap();
         let report = test_report(&chip_id, [1, 2, 3, 4], [1, 2, 3, 4]);
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
@@ -3177,10 +3362,16 @@ mod tests {
             .push(rcgen::KeyUsagePurpose::KeyCertSign);
         let ark = ark_params.self_signed(&key).unwrap();
         let ask = ca_params("AMD ASK test", 2)
-            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap())
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap(),
+            )
             .unwrap();
         let vcek = leaf_params("AMD VCEK test", 3, &chip_id, [1, 2, 3, 4])
-            .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap())
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap(),
+            )
             .unwrap();
         let report = test_report(&chip_id, [1, 2, 3, 4], [1, 2, 3, 4]);
         let err = check_snp_endorsement_der(ark.der(), ask.der(), vcek.der(), &report)
@@ -3295,9 +3486,17 @@ mod tests {
                 ark_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
             }
             let ark = ark_params.self_signed(&key).unwrap();
-            let ask = ask_params.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap()).unwrap();
+            let ask = ask_params
+                .signed_by(
+                    &key,
+                    &rcgen::Issuer::from_ca_cert_der(ark.der(), &key).unwrap(),
+                )
+                .unwrap();
             let leaf = leaf_params("AMD VCEK test", 3, &chip, [1, 2, 3, 4])
-                .signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap())
+                .signed_by(
+                    &key,
+                    &rcgen::Issuer::from_ca_cert_der(ask.der(), &key).unwrap(),
+                )
                 .unwrap();
             assert!(
                 matches!(
@@ -3318,322 +3517,328 @@ mod tests {
         };
         use x509_cert::der::Decode;
 
-fn der_len(length: usize) -> Vec<u8> {
-    if length < 0x80 {
-        return vec![length as u8];
-    }
-    let bytes = length.to_be_bytes();
-    let first = bytes.iter().position(|byte| *byte != 0).unwrap();
-    let significant = &bytes[first..];
-    let mut out = vec![0x80 | significant.len() as u8];
-    out.extend_from_slice(significant);
-    out
-}
-
-fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag];
-    out.extend(der_len(content.len()));
-    out.extend_from_slice(content);
-    out
-}
-
-fn der_sequence(parts: &[&[u8]]) -> Vec<u8> {
-    let content = parts.concat();
-    der_tlv(0x30, &content)
-}
-
-fn der_oid(content: &[u8]) -> Vec<u8> {
-    der_tlv(0x06, content)
-}
-
-fn rsassa_pss_sha384_algorithm() -> Vec<u8> {
-    let sha384 = der_oid(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02]);
-    let null = der_tlv(0x05, &[]);
-    let hash_algorithm = der_sequence(&[&sha384, &null]);
-    let hash_wrapper = der_tlv(0xa0, &hash_algorithm);
-    let mgf1 = der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08]);
-    let mgf_hash = der_sequence(&[&sha384, &null]);
-    let mgf = der_sequence(&[&mgf1, &mgf_hash]);
-    let mgf_wrapper = der_tlv(0xa1, &mgf);
-    let salt_length = der_tlv(0x02, &[0x30]);
-    let salt_wrapper = der_tlv(0xa2, &salt_length);
-    let params = der_sequence(&[&hash_wrapper, &mgf_wrapper, &salt_wrapper]);
-    let pss = der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a]);
-    der_sequence(&[&pss, &params])
-}
-
-fn read_tlv(der: &[u8], pos: usize) -> (u8, usize, usize) {
-    let tag = der[pos];
-    let mut cursor = pos + 1;
-    let first = der[cursor];
-    cursor += 1;
-    let length = if first & 0x80 == 0 {
-        first as usize
-    } else {
-        let count = (first & 0x7f) as usize;
-        let mut length = 0usize;
-        for byte in &der[cursor..cursor + count] {
-            length = length * 256 + *byte as usize;
+        fn der_len(length: usize) -> Vec<u8> {
+            if length < 0x80 {
+                return vec![length as u8];
+            }
+            let bytes = length.to_be_bytes();
+            let first = bytes.iter().position(|byte| *byte != 0).unwrap();
+            let significant = &bytes[first..];
+            let mut out = vec![0x80 | significant.len() as u8];
+            out.extend_from_slice(significant);
+            out
         }
-        cursor += count;
-        length
-    };
-    (tag, cursor, cursor + length)
-}
 
-fn split_signed_der(der: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let (tag, content_start, content_end) = read_tlv(der, 0);
-    assert_eq!(tag, 0x30, "signed object must be a DER sequence");
-    assert_eq!(content_end, der.len(), "signed object must not have trailing bytes");
-    let mut fields = Vec::new();
-    let mut pos = content_start;
-    for _ in 0..3 {
-        let (_, _, end) = read_tlv(der, pos);
-        fields.push(der[pos..end].to_vec());
-        pos = end;
-    }
-    assert_eq!(pos, content_end, "signed object must have exactly three fields");
-    (fields.remove(0), fields.remove(1))
-}
+        fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            out.extend(der_len(content.len()));
+            out.extend_from_slice(content);
+            out
+        }
 
-fn resign_as_rsa_pss_sha384(signed_der: &[u8], key: &RsaKeyPair) -> Vec<u8> {
-    let (tbs, _signature_bit_string) = split_signed_der(signed_der);
-    let rng = SystemRandom::new();
-    let mut signature = vec![0u8; key.public().modulus_len()];
-    key.sign(&RSA_PSS_SHA384, &rng, &tbs, &mut signature)
-        .expect("test RSA key must sign");
-    let mut bit_string_content = vec![0u8];
-    bit_string_content.extend_from_slice(&signature);
-    let bit_string = der_tlv(0x03, &bit_string_content);
-    let algorithm = rsassa_pss_sha384_algorithm();
-    der_sequence(&[&tbs, &algorithm, &bit_string])
-}
+        fn der_sequence(parts: &[&[u8]]) -> Vec<u8> {
+            let content = parts.concat();
+            der_tlv(0x30, &content)
+        }
 
-struct TestRsaKey {
-    rcgen: rcgen::KeyPair,
-    ring: RsaKeyPair,
-}
+        fn der_oid(content: &[u8]) -> Vec<u8> {
+            der_tlv(0x06, content)
+        }
 
-fn test_rsa_key() -> TestRsaKey {
-    let rcgen = rcgen::KeyPair::generate_rsa_for(
-        &rcgen::PKCS_RSA_SHA384,
-        rcgen::RsaKeySize::_2048,
-    )
-    .expect("aws-lc must generate an RSA test key");
-    let ring = RsaKeyPair::from_pkcs8(&rcgen.serialize_der())
-        .or_else(|_| RsaKeyPair::from_der(&rcgen.serialize_der()))
-        .expect("generated RSA test key must parse");
-    TestRsaKey { rcgen, ring }
-}
+        fn rsassa_pss_sha384_algorithm() -> Vec<u8> {
+            let sha384 = der_oid(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02]);
+            let null = der_tlv(0x05, &[]);
+            let hash_algorithm = der_sequence(&[&sha384, &null]);
+            let hash_wrapper = der_tlv(0xa0, &hash_algorithm);
+            let mgf1 = der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08]);
+            let mgf_hash = der_sequence(&[&sha384, &null]);
+            let mgf = der_sequence(&[&mgf1, &mgf_hash]);
+            let mgf_wrapper = der_tlv(0xa1, &mgf);
+            let salt_length = der_tlv(0x02, &[0x30]);
+            let salt_wrapper = der_tlv(0xa2, &salt_length);
+            let params = der_sequence(&[&hash_wrapper, &mgf_wrapper, &salt_wrapper]);
+            let pss = der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a]);
+            der_sequence(&[&pss, &params])
+        }
 
-fn test_dn(cn: &str) -> rcgen::DistinguishedName {
-    let mut dn = rcgen::DistinguishedName::new();
-    dn.push(rcgen::DnType::CommonName, cn);
-    dn
-}
+        fn read_tlv(der: &[u8], pos: usize) -> (u8, usize, usize) {
+            let tag = der[pos];
+            let mut cursor = pos + 1;
+            let first = der[cursor];
+            cursor += 1;
+            let length = if first & 0x80 == 0 {
+                first as usize
+            } else {
+                let count = (first & 0x7f) as usize;
+                let mut length = 0usize;
+                for byte in &der[cursor..cursor + count] {
+                    length = length * 256 + *byte as usize;
+                }
+                cursor += count;
+                length
+            };
+            (tag, cursor, cursor + length)
+        }
 
-fn ca_params(cn: &str, serial: u64) -> rcgen::CertificateParams {
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.distinguished_name = test_dn(cn);
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params.key_usages = vec![
-        rcgen::KeyUsagePurpose::DigitalSignature,
-        rcgen::KeyUsagePurpose::KeyCertSign,
-        rcgen::KeyUsagePurpose::CrlSign,
-    ];
-    params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-    params.not_after = rcgen::date_time_ymd(2050, 1, 1);
-    params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial as u8]));
-    params
-}
+        fn split_signed_der(der: &[u8]) -> (Vec<u8>, Vec<u8>) {
+            let (tag, content_start, content_end) = read_tlv(der, 0);
+            assert_eq!(tag, 0x30, "signed object must be a DER sequence");
+            assert_eq!(
+                content_end,
+                der.len(),
+                "signed object must not have trailing bytes"
+            );
+            let mut fields = Vec::new();
+            let mut pos = content_start;
+            for _ in 0..3 {
+                let (_, _, end) = read_tlv(der, pos);
+                fields.push(der[pos..end].to_vec());
+                pos = end;
+            }
+            assert_eq!(
+                pos, content_end,
+                "signed object must have exactly three fields"
+            );
+            (fields.remove(0), fields.remove(1))
+        }
 
-fn leaf_params(
-    cn: &str,
-    serial: u64,
-    hwid: &[u8; 64],
-    spl: [u8; 4],
-) -> rcgen::CertificateParams {
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.distinguished_name = test_dn(cn);
-    params.is_ca = rcgen::IsCa::NoCa;
-    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-    params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-    params.not_after = rcgen::date_time_ymd(2050, 1, 1);
-    params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial as u8]));
-    let mut hwid_ext = vec![0x04, 0x40];
-    hwid_ext.extend_from_slice(hwid);
-    params.custom_extensions.push(rcgen::CustomExtension::from_oid_content(
-        &[1, 3, 6, 1, 4, 1, 3704, 1, 4],
-        hwid_ext,
-    ));
-    for (suffix, value) in [(1u64, spl[0]), (2, spl[1]), (3, spl[2]), (8, spl[3])] {
-        params.custom_extensions.push(rcgen::CustomExtension::from_oid_content(
-            &[1, 3, 6, 1, 4, 1, 3704, 1, 3, suffix],
-            vec![0x02, 0x01, value],
-        ));
-    }
-    params
-}
+        fn resign_as_rsa_pss_sha384(signed_der: &[u8], key: &RsaKeyPair) -> Vec<u8> {
+            let (tbs, _signature_bit_string) = split_signed_der(signed_der);
+            let rng = SystemRandom::new();
+            let mut signature = vec![0u8; key.public().modulus_len()];
+            key.sign(&RSA_PSS_SHA384, &rng, &tbs, &mut signature)
+                .expect("test RSA key must sign");
+            let mut bit_string_content = vec![0u8];
+            bit_string_content.extend_from_slice(&signature);
+            let bit_string = der_tlv(0x03, &bit_string_content);
+            let algorithm = rsassa_pss_sha384_algorithm();
+            der_sequence(&[&tbs, &algorithm, &bit_string])
+        }
 
-struct SyntheticChain {
-    ark: rcgen::Certificate,
-    ask: rcgen::Certificate,
-    ark_key: TestRsaKey,
-    ask_key: TestRsaKey,
-    ark_der: Vec<u8>,
-    ask_der: Vec<u8>,
-    vcek_der: Vec<u8>,
-    report_key: EcdsaKeyPair,
-}
+        struct TestRsaKey {
+            rcgen: rcgen::KeyPair,
+            ring: RsaKeyPair,
+        }
 
-fn synthetic_chain(spl: [u8; 4], chip_id: &[u8; 64]) -> SyntheticChain {
-    let ark_key = test_rsa_key();
-    let ask_key = test_rsa_key();
-    let ark = ca_params("AMD ARK test", 1)
-        .self_signed(&ark_key.rcgen)
-        .unwrap();
-    let ark_der = resign_as_rsa_pss_sha384(ark.der().as_ref(), &ark_key.ring);
-    // `ark` is still the right rcgen issuer object: the re-signed DER carries the same TBS.
-    let ask = ca_params("AMD ASK test", 2)
-        .signed_by(&ask_key.rcgen, &rcgen::Issuer::from_ca_cert_der(ark.der(), &ark_key.rcgen).unwrap())
-        .unwrap();
-    let ask_der = resign_as_rsa_pss_sha384(ask.der().as_ref(), &ark_key.ring);
+        fn test_rsa_key() -> TestRsaKey {
+            let rcgen =
+                rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA384, rcgen::RsaKeySize::_2048)
+                    .expect("aws-lc must generate an RSA test key");
+            let ring = RsaKeyPair::from_pkcs8(&rcgen.serialize_der())
+                .or_else(|_| RsaKeyPair::from_der(&rcgen.serialize_der()))
+                .expect("generated RSA test key must parse");
+            TestRsaKey { rcgen, ring }
+        }
 
-    let rng = SystemRandom::new();
-    let vcek_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-    let report_key = EcdsaKeyPair::from_pkcs8(
-        &ECDSA_P384_SHA384_FIXED_SIGNING,
-        &vcek_key.serialize_der(),
-        &rng,
-    )
-    .expect("P-384 test key must parse");
-    let vcek = leaf_params("AMD VCEK test", 3, chip_id, spl)
-        .signed_by(&vcek_key, &rcgen::Issuer::from_ca_cert_der(ask.der(), &ask_key.rcgen).unwrap())
-        .unwrap();
-    let vcek_der = resign_as_rsa_pss_sha384(vcek.der().as_ref(), &ask_key.ring);
+        fn test_dn(cn: &str) -> rcgen::DistinguishedName {
+            let mut dn = rcgen::DistinguishedName::new();
+            dn.push(rcgen::DnType::CommonName, cn);
+            dn
+        }
 
-    SyntheticChain {
-        ark,
-        ask,
-        ark_key,
-        ask_key,
-        ark_der,
-        ask_der,
-        vcek_der,
-        report_key,
-    }
-}
+        fn ca_params(cn: &str, serial: u64) -> rcgen::CertificateParams {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.distinguished_name = test_dn(cn);
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params.key_usages = vec![
+                rcgen::KeyUsagePurpose::DigitalSignature,
+                rcgen::KeyUsagePurpose::KeyCertSign,
+                rcgen::KeyUsagePurpose::CrlSign,
+            ];
+            params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2050, 1, 1);
+            params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial as u8]));
+            params
+        }
 
+        fn leaf_params(
+            cn: &str,
+            serial: u64,
+            hwid: &[u8; 64],
+            spl: [u8; 4],
+        ) -> rcgen::CertificateParams {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.distinguished_name = test_dn(cn);
+            params.is_ca = rcgen::IsCa::NoCa;
+            params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+            params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2050, 1, 1);
+            params.serial_number = Some(rcgen::SerialNumber::from_slice(&[serial as u8]));
+            let mut hwid_ext = vec![0x04, 0x40];
+            hwid_ext.extend_from_slice(hwid);
+            params
+                .custom_extensions
+                .push(rcgen::CustomExtension::from_oid_content(
+                    &[1, 3, 6, 1, 4, 1, 3704, 1, 4],
+                    hwid_ext,
+                ));
+            for (suffix, value) in [(1u64, spl[0]), (2, spl[1]), (3, spl[2]), (8, spl[3])] {
+                params
+                    .custom_extensions
+                    .push(rcgen::CustomExtension::from_oid_content(
+                        &[1, 3, 6, 1, 4, 1, 3704, 1, 3, suffix],
+                        vec![0x02, 0x01, value],
+                    ));
+            }
+            params
+        }
 
-fn synthetic_crl(
-    issuer: &rcgen::Certificate,
-    issuer_key: &TestRsaKey,
-    revoked: &[u8],
-    this_update: (i32, u8, u8),
-    next_update: (i32, u8, u8),
-) -> Vec<u8> {
-    let this_update = rcgen::date_time_ymd(this_update.0, this_update.1, this_update.2);
-    let next_update = rcgen::date_time_ymd(next_update.0, next_update.1, next_update.2);
-    let revoked_certs = revoked
-        .iter()
-        .map(|serial| rcgen::RevokedCertParams {
-            serial_number: rcgen::SerialNumber::from_slice(&[*serial]),
-            revocation_time: this_update,
-            reason_code: None,
-            invalidity_date: None,
-        })
-        .collect();
-    let crl = rcgen::CertificateRevocationListParams {
-        this_update,
-        next_update,
-        crl_number: rcgen::SerialNumber::from_slice(&[1u8]),
-        issuing_distribution_point: None,
-        revoked_certs,
-        key_identifier_method: rcgen::KeyIdMethod::Sha256,
-    }
-    .signed_by(&rcgen::Issuer::from_ca_cert_der(issuer.der(), &issuer_key.rcgen).unwrap())
-    .unwrap();
-    resign_as_rsa_pss_sha384(crl.der().as_ref(), &issuer_key.ring)
-}
+        struct SyntheticChain {
+            ark: rcgen::Certificate,
+            ask: rcgen::Certificate,
+            ark_key: TestRsaKey,
+            ask_key: TestRsaKey,
+            ark_der: Vec<u8>,
+            ask_der: Vec<u8>,
+            vcek_der: Vec<u8>,
+            report_key: EcdsaKeyPair,
+        }
 
-const CRL_NOW_MS: u64 = 1_796_510_000_000;
+        fn synthetic_chain(spl: [u8; 4], chip_id: &[u8; 64]) -> SyntheticChain {
+            let ark_key = test_rsa_key();
+            let ask_key = test_rsa_key();
+            let ark = ca_params("AMD ARK test", 1)
+                .self_signed(&ark_key.rcgen)
+                .unwrap();
+            let ark_der = resign_as_rsa_pss_sha384(ark.der().as_ref(), &ark_key.ring);
+            // `ark` is still the right rcgen issuer object: the re-signed DER carries the same TBS.
+            let ask = ca_params("AMD ASK test", 2)
+                .signed_by(
+                    &ask_key.rcgen,
+                    &rcgen::Issuer::from_ca_cert_der(ark.der(), &ark_key.rcgen).unwrap(),
+                )
+                .unwrap();
+            let ask_der = resign_as_rsa_pss_sha384(ask.der().as_ref(), &ark_key.ring);
 
-fn check_crl(chain: &SyntheticChain, crl_der: &[u8]) -> core_snp::Result<(u64, u64)> {
-    check_crl_at(chain, crl_der, CRL_NOW_MS)
-}
+            let rng = SystemRandom::new();
+            let vcek_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+            let report_key = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P384_SHA384_FIXED_SIGNING,
+                &vcek_key.serialize_der(),
+                &rng,
+            )
+            .expect("P-384 test key must parse");
+            let vcek = leaf_params("AMD VCEK test", 3, chip_id, spl)
+                .signed_by(
+                    &vcek_key,
+                    &rcgen::Issuer::from_ca_cert_der(ask.der(), &ask_key.rcgen).unwrap(),
+                )
+                .unwrap();
+            let vcek_der = resign_as_rsa_pss_sha384(vcek.der().as_ref(), &ask_key.ring);
 
-fn check_crl_at(chain: &SyntheticChain, crl_der: &[u8], now_epoch_ms: u64) -> core_snp::Result<(u64, u64)> {
-    let crl = x509_cert::crl::CertificateList::from_der(crl_der)
-        .map_err(|err| attestation_core::Error::InvalidCertificate(format!("AMD KDS CRL is not a DER CRL: {err}")))?;
-    let ark = x509_cert::Certificate::from_der(&chain.ark_der).unwrap();
-    let ask = x509_cert::Certificate::from_der(&chain.ask_der).unwrap();
-    let serials = [
-        ark.tbs_certificate().serial_number().as_bytes().to_vec(),
-        ask.tbs_certificate().serial_number().as_bytes().to_vec(),
-    ];
-    let serial_refs: Vec<&[u8]> = serials.iter().map(Vec::as_slice).collect();
-    core_snp::verify_amd_crl(&crl, &ark, &serial_refs, now_epoch_ms)
-}
+            SyntheticChain {
+                ark,
+                ask,
+                ark_key,
+                ask_key,
+                ark_der,
+                ask_der,
+                vcek_der,
+                report_key,
+            }
+        }
 
-fn write_tcb(report: &mut [u8], start: usize, tcb: [u8; 4]) {
-    report[start] = tcb[0];
-    report[start + 1] = tcb[1];
-    report[start + 6] = tcb[2];
-    report[start + 7] = tcb[3];
-}
+        fn synthetic_crl(
+            issuer: &rcgen::Certificate,
+            issuer_key: &TestRsaKey,
+            revoked: &[u8],
+            this_update: (i32, u8, u8),
+            next_update: (i32, u8, u8),
+        ) -> Vec<u8> {
+            let this_update = rcgen::date_time_ymd(this_update.0, this_update.1, this_update.2);
+            let next_update = rcgen::date_time_ymd(next_update.0, next_update.1, next_update.2);
+            let revoked_certs = revoked
+                .iter()
+                .map(|serial| rcgen::RevokedCertParams {
+                    serial_number: rcgen::SerialNumber::from_slice(&[*serial]),
+                    revocation_time: this_update,
+                    reason_code: None,
+                    invalidity_date: None,
+                })
+                .collect();
+            let crl = rcgen::CertificateRevocationListParams {
+                this_update,
+                next_update,
+                crl_number: rcgen::SerialNumber::from_slice(&[1u8]),
+                issuing_distribution_point: None,
+                revoked_certs,
+                key_identifier_method: rcgen::KeyIdMethod::Sha256,
+            }
+            .signed_by(&rcgen::Issuer::from_ca_cert_der(issuer.der(), &issuer_key.rcgen).unwrap())
+            .unwrap();
+            resign_as_rsa_pss_sha384(crl.der().as_ref(), &issuer_key.ring)
+        }
 
-fn signed_test_report(
-    chain: &SyntheticChain,
-    chip_id: &[u8; 64],
-    reported_tcb: [u8; 4],
-    current_tcb: [u8; 4],
-) -> Vec<u8> {
-    signed_test_report_with_key(&chain.report_key, chip_id, reported_tcb, current_tcb)
-}
+        const CRL_NOW_MS: u64 = 1_796_510_000_000;
 
-fn signed_test_report_with_key(
-    report_key: &EcdsaKeyPair,
-    chip_id: &[u8; 64],
-    reported_tcb: [u8; 4],
-    current_tcb: [u8; 4],
-) -> Vec<u8> {
-    let mut report = vec![0u8; core_snp::REPORT_BYTES];
-    report[..4].copy_from_slice(&2u32.to_le_bytes());
-    report[52..56].copy_from_slice(&1u32.to_le_bytes());
-    report[core_snp::CHIP_ID].copy_from_slice(chip_id);
-    write_tcb(&mut report, core_snp::REPORTED_TCB.start, reported_tcb);
-    write_tcb(&mut report, core_snp::CURRENT_TCB.start, current_tcb);
-    write_tcb(&mut report, core_snp::COMMITTED_TCB.start, current_tcb);
-    write_tcb(&mut report, core_snp::LAUNCH_TCB.start, current_tcb);
+        fn check_crl(chain: &SyntheticChain, crl_der: &[u8]) -> core_snp::Result<(u64, u64)> {
+            check_crl_at(chain, crl_der, CRL_NOW_MS)
+        }
 
-    let rng = SystemRandom::new();
-    let signature = report_key
-        .sign(&rng, &report[..672])
-        .expect("report signing must work");
-    assert_eq!(signature.as_ref().len(), 96);
-    let mut r = signature.as_ref()[..48].to_vec();
-    let mut s = signature.as_ref()[48..].to_vec();
-    r.reverse();
-    s.reverse();
-    report[672..720].copy_from_slice(&r);
-    report[744..792].copy_from_slice(&s);
-    report
-}
+        fn check_crl_at(
+            chain: &SyntheticChain,
+            crl_der: &[u8],
+            now_epoch_ms: u64,
+        ) -> core_snp::Result<(u64, u64)> {
+            let crl = x509_cert::crl::CertificateList::from_der(crl_der).map_err(|err| {
+                attestation_core::Error::InvalidCertificate(format!(
+                    "AMD KDS CRL is not a DER CRL: {err}"
+                ))
+            })?;
+            let ark = x509_cert::Certificate::from_der(&chain.ark_der).unwrap();
+            let ask = x509_cert::Certificate::from_der(&chain.ask_der).unwrap();
+            let serials = [
+                ark.tbs_certificate().serial_number().as_bytes().to_vec(),
+                ask.tbs_certificate().serial_number().as_bytes().to_vec(),
+            ];
+            let serial_refs: Vec<&[u8]> = serials.iter().map(Vec::as_slice).collect();
+            core_snp::verify_amd_crl(&crl, &ark, &serial_refs, now_epoch_ms)
+        }
 
-fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_snp::SnpFacts> {
-    let evidence = core_snp::parse(report).unwrap();
-    core_snp::authenticate_with_chain(
-        &evidence,
-        &core_snp::ChainAuthenticateInput {
-            ark_der: &chain.ark_der,
-            ask_der: &chain.ask_der,
-            vcek_der: &chain.vcek_der,
-            generation: core_snp::SnpGeneration::Genoa,
-            expected_report_data_sha256: None,
-            now_epoch_ms: 1_796_510_000_000,
-        },
-    )
-}
+        fn write_tcb(report: &mut [u8], start: usize, tcb: [u8; 4]) {
+            report[start] = tcb[0];
+            report[start + 1] = tcb[1];
+            report[start + 6] = tcb[2];
+            report[start + 7] = tcb[3];
+        }
+
+        fn signed_test_report(
+            chain: &SyntheticChain,
+            chip_id: &[u8; 64],
+            reported_tcb: [u8; 4],
+            current_tcb: [u8; 4],
+        ) -> Vec<u8> {
+            signed_test_report_with_key(&chain.report_key, chip_id, reported_tcb, current_tcb)
+        }
+
+        fn signed_test_report_with_key(
+            report_key: &EcdsaKeyPair,
+            chip_id: &[u8; 64],
+            reported_tcb: [u8; 4],
+            current_tcb: [u8; 4],
+        ) -> Vec<u8> {
+            let mut report = vec![0u8; core_snp::REPORT_BYTES];
+            report[..4].copy_from_slice(&2u32.to_le_bytes());
+            report[52..56].copy_from_slice(&1u32.to_le_bytes());
+            report[core_snp::CHIP_ID].copy_from_slice(chip_id);
+            write_tcb(&mut report, core_snp::REPORTED_TCB.start, reported_tcb);
+            write_tcb(&mut report, core_snp::CURRENT_TCB.start, current_tcb);
+            write_tcb(&mut report, core_snp::COMMITTED_TCB.start, current_tcb);
+            write_tcb(&mut report, core_snp::LAUNCH_TCB.start, current_tcb);
+
+            let rng = SystemRandom::new();
+            let signature = report_key
+                .sign(&rng, &report[..672])
+                .expect("report signing must work");
+            assert_eq!(signature.as_ref().len(), 96);
+            let mut r = signature.as_ref()[..48].to_vec();
+            let mut s = signature.as_ref()[48..].to_vec();
+            r.reverse();
+            s.reverse();
+            report[672..720].copy_from_slice(&r);
+            report[744..792].copy_from_slice(&s);
+            report
+        }
 
         fn pem_ca_der(ark_pem: &[u8], ask_pem: &[u8]) -> (Vec<u8>, Vec<u8>) {
             let chain = CaChain::from_pem(ark_pem, ask_pem).unwrap();
@@ -3688,7 +3893,10 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
             .map(|_| ())
         }
 
-        fn shared_crl_outcome(chain: &SyntheticChain, crl_der: &[u8]) -> Result<(), attestation_core::Error> {
+        fn shared_crl_outcome(
+            chain: &SyntheticChain,
+            crl_der: &[u8],
+        ) -> Result<(), attestation_core::Error> {
             check_crl(chain, crl_der).map(|_| ())
         }
 
@@ -3704,12 +3912,18 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
                 Generation::Milan | Generation::Genoa => check_variant_tcb(&report, &policy),
                 Generation::Venice => unreachable!(),
             };
-            format!("not_proven={:?}; out_of_date={:?}", appraisal.not_proven, appraisal.out_of_date)
+            format!(
+                "not_proven={:?}; out_of_date={:?}",
+                appraisal.not_proven, appraisal.out_of_date
+            )
         }
 
         fn shared_tcb_outcome(report_bytes: &[u8], generation: core_snp::SnpGeneration) -> String {
             let appraisal = core_snp::appraise_monitor_tcb_report(report_bytes, Some(generation));
-            format!("not_proven={:?}; out_of_date={:?}", appraisal.not_proven, appraisal.out_of_date)
+            format!(
+                "not_proven={:?}; out_of_date={:?}",
+                appraisal.not_proven, appraisal.out_of_date
+            )
         }
 
         fn outcome<T, E: std::fmt::Display>(result: Result<T, E>) -> String {
@@ -3719,7 +3933,10 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
             }
         }
 
-        fn synthetic_expired_vcek(chain: &SyntheticChain, chip_id: &[u8; 64]) -> (Vec<u8>, EcdsaKeyPair) {
+        fn synthetic_expired_vcek(
+            chain: &SyntheticChain,
+            chip_id: &[u8; 64],
+        ) -> (Vec<u8>, EcdsaKeyPair) {
             let rng = SystemRandom::new();
             let vcek_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
             let report_key = EcdsaKeyPair::from_pkcs8(
@@ -3731,7 +3948,11 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
             let mut params = leaf_params("AMD VCEK test", 3, chip_id, [1, 2, 3, 4]);
             params.not_after = rcgen::date_time_ymd(2021, 1, 1);
             let cert = params
-                .signed_by(&vcek_key, &rcgen::Issuer::from_ca_cert_der(chain.ask.der(), &chain.ask_key.rcgen).unwrap())
+                .signed_by(
+                    &vcek_key,
+                    &rcgen::Issuer::from_ca_cert_der(chain.ask.der(), &chain.ask_key.rcgen)
+                        .unwrap(),
+                )
                 .unwrap();
             (
                 resign_as_rsa_pss_sha384(cert.der().as_ref(), &chain.ask_key.ring),
@@ -3745,15 +3966,26 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
 
         #[test]
         fn snp_monitor_shared_differential_table() {
-            let genoa_report = include_bytes!("../tests/fixtures/snp/near-tinfoil-router-report.bin").to_vec();
-            let genoa_vcek = include_bytes!("../tests/fixtures/snp/near-tinfoil-router-vcek.der").to_vec();
-            let turin_report_bytes = include_bytes!("../tests/fixtures/snp/turin-report.bin").to_vec();
+            let genoa_report =
+                include_bytes!("../tests/fixtures/snp/near-tinfoil-router-report.bin").to_vec();
+            let genoa_vcek =
+                include_bytes!("../tests/fixtures/snp/near-tinfoil-router-vcek.der").to_vec();
+            let turin_report_bytes =
+                include_bytes!("../tests/fixtures/snp/turin-report.bin").to_vec();
             let turin_vcek = include_bytes!("../tests/fixtures/snp/turin-vcek.der").to_vec();
             let (genoa_ark, genoa_ask) = genoa_ca_der();
             let (turin_ark, turin_ask) = turin_ca_der();
 
             let mut rows: Vec<(String, String, String)> = Vec::new();
-            fn chain_row(rows: &mut Vec<(String, String, String)>, name: &str, report: &[u8], vcek: &[u8], ark: &[u8], ask: &[u8], generation: core_snp::SnpGeneration) {
+            fn chain_row(
+                rows: &mut Vec<(String, String, String)>,
+                name: &str,
+                report: &[u8],
+                vcek: &[u8],
+                ark: &[u8],
+                ask: &[u8],
+                generation: core_snp::SnpGeneration,
+            ) {
                 rows.push((
                     name.to_string(),
                     outcome(monitor_chain_outcome(report, vcek, ark, ask)),
@@ -3761,8 +3993,24 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
                 ));
             }
 
-            chain_row(&mut rows, "fixture near-tinfoil-router chain", &genoa_report, &genoa_vcek, &genoa_ark, &genoa_ask, core_snp::SnpGeneration::Genoa);
-            chain_row(&mut rows, "fixture turin chain", &turin_report_bytes, &turin_vcek, &turin_ark, &turin_ask, core_snp::SnpGeneration::Turin);
+            chain_row(
+                &mut rows,
+                "fixture near-tinfoil-router chain",
+                &genoa_report,
+                &genoa_vcek,
+                &genoa_ark,
+                &genoa_ask,
+                core_snp::SnpGeneration::Genoa,
+            );
+            chain_row(
+                &mut rows,
+                "fixture turin chain",
+                &turin_report_bytes,
+                &turin_vcek,
+                &turin_ark,
+                &turin_ask,
+                core_snp::SnpGeneration::Turin,
+            );
 
             rows.push((
                 "fixture near-tinfoil-router TCB appraisal".into(),
@@ -3778,39 +4026,111 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
             let chip = [0xabu8; 64];
             let chain = synthetic_chain([1, 2, 3, 4], &chip);
             let valid_report = synthetic_chain_valid_report(&chain, &chip);
-            chain_row(&mut rows, "synthetic valid chain", &valid_report, &chain.vcek_der, &chain.ark_der, &chain.ask_der, core_snp::SnpGeneration::Genoa);
+            chain_row(
+                &mut rows,
+                "synthetic valid chain",
+                &valid_report,
+                &chain.vcek_der,
+                &chain.ark_der,
+                &chain.ask_der,
+                core_snp::SnpGeneration::Genoa,
+            );
 
-            let empty_crl = synthetic_crl(&chain.ark, &chain.ark_key, &[], (2020, 1, 1), (2099, 1, 1));
-            rows.push(("synthetic empty valid CRL".into(), outcome(monitor_crl_outcome(&chain, &empty_crl)), outcome(shared_crl_outcome(&chain, &empty_crl))));
-            let stale_crl = synthetic_crl(&chain.ark, &chain.ark_key, &[], (2019, 1, 1), (2021, 1, 1));
-            rows.push(("stale CRL".into(), outcome(monitor_crl_outcome(&chain, &stale_crl)), outcome(shared_crl_outcome(&chain, &stale_crl))));
+            let empty_crl =
+                synthetic_crl(&chain.ark, &chain.ark_key, &[], (2020, 1, 1), (2099, 1, 1));
+            rows.push((
+                "synthetic empty valid CRL".into(),
+                outcome(monitor_crl_outcome(&chain, &empty_crl)),
+                outcome(shared_crl_outcome(&chain, &empty_crl)),
+            ));
+            let stale_crl =
+                synthetic_crl(&chain.ark, &chain.ark_key, &[], (2019, 1, 1), (2021, 1, 1));
+            rows.push((
+                "stale CRL".into(),
+                outcome(monitor_crl_outcome(&chain, &stale_crl)),
+                outcome(shared_crl_outcome(&chain, &stale_crl)),
+            ));
             let other_key = test_rsa_key();
-            let other_ark = ca_params("Different ARK", 7).self_signed(&other_key.rcgen).unwrap();
-            let wrong_issuer_crl = synthetic_crl(&other_ark, &other_key, &[], (2020, 1, 1), (2099, 1, 1));
-            rows.push(("CRL wrong issuer".into(), outcome(monitor_crl_outcome(&chain, &wrong_issuer_crl)), outcome(shared_crl_outcome(&chain, &wrong_issuer_crl))));
+            let other_ark = ca_params("Different ARK", 7)
+                .self_signed(&other_key.rcgen)
+                .unwrap();
+            let wrong_issuer_crl =
+                synthetic_crl(&other_ark, &other_key, &[], (2020, 1, 1), (2099, 1, 1));
+            rows.push((
+                "CRL wrong issuer".into(),
+                outcome(monitor_crl_outcome(&chain, &wrong_issuer_crl)),
+                outcome(shared_crl_outcome(&chain, &wrong_issuer_crl)),
+            ));
             let wrong_key = test_rsa_key();
-            let impostor = ca_params("AMD ARK test", 8).self_signed(&wrong_key.rcgen).unwrap();
+            let impostor = ca_params("AMD ARK test", 8)
+                .self_signed(&wrong_key.rcgen)
+                .unwrap();
             let bad_sig_crl = synthetic_crl(&impostor, &wrong_key, &[], (2020, 1, 1), (2099, 1, 1));
-            rows.push(("CRL bad signature".into(), outcome(monitor_crl_outcome(&chain, &bad_sig_crl)), outcome(shared_crl_outcome(&chain, &bad_sig_crl))));
-            let revoked_crl = synthetic_crl(&chain.ark, &chain.ark_key, &[2], (2020, 1, 1), (2099, 1, 1));
-            rows.push(("CRL revoked ASK serial".into(), outcome(monitor_crl_outcome(&chain, &revoked_crl)), outcome(shared_crl_outcome(&chain, &revoked_crl))));
+            rows.push((
+                "CRL bad signature".into(),
+                outcome(monitor_crl_outcome(&chain, &bad_sig_crl)),
+                outcome(shared_crl_outcome(&chain, &bad_sig_crl)),
+            ));
+            let revoked_crl =
+                synthetic_crl(&chain.ark, &chain.ark_key, &[2], (2020, 1, 1), (2099, 1, 1));
+            rows.push((
+                "CRL revoked ASK serial".into(),
+                outcome(monitor_crl_outcome(&chain, &revoked_crl)),
+                outcome(shared_crl_outcome(&chain, &revoked_crl)),
+            ));
 
             let (expired_vcek, expired_report_key) = synthetic_expired_vcek(&chain, &chip);
-            let expired_report = signed_test_report_with_key(&expired_report_key, &chip, [1, 2, 3, 4], [1, 2, 3, 4]);
-            chain_row(&mut rows, "expired VCEK certificate", &expired_report, &expired_vcek, &chain.ark_der, &chain.ask_der, core_snp::SnpGeneration::Genoa);
+            let expired_report =
+                signed_test_report_with_key(&expired_report_key, &chip, [1, 2, 3, 4], [1, 2, 3, 4]);
+            chain_row(
+                &mut rows,
+                "expired VCEK certificate",
+                &expired_report,
+                &expired_vcek,
+                &chain.ark_der,
+                &chain.ask_der,
+                core_snp::SnpGeneration::Genoa,
+            );
 
-            chain_row(&mut rows, "wrong generation input for turin fixture", &turin_report_bytes, &turin_vcek, &turin_ark, &turin_ask, core_snp::SnpGeneration::Genoa);
+            chain_row(
+                &mut rows,
+                "wrong generation input for turin fixture",
+                &turin_report_bytes,
+                &turin_vcek,
+                &turin_ark,
+                &turin_ask,
+                core_snp::SnpGeneration::Genoa,
+            );
 
             let mut tampered = genoa_report.clone();
             tampered[144] ^= 1;
-            chain_row(&mut rows, "tampered report measurement", &tampered, &genoa_vcek, &genoa_ark, &genoa_ask, core_snp::SnpGeneration::Genoa);
+            chain_row(
+                &mut rows,
+                "tampered report measurement",
+                &tampered,
+                &genoa_vcek,
+                &genoa_ark,
+                &genoa_ask,
+                core_snp::SnpGeneration::Genoa,
+            );
 
             let low_current_report = signed_test_report(&chain, &chip, [1, 2, 3, 4], [1, 2, 3, 3]);
-            chain_row(&mut rows, "certificate TCB above current TCB", &low_current_report, &chain.vcek_der, &chain.ark_der, &chain.ask_der, core_snp::SnpGeneration::Genoa);
+            chain_row(
+                &mut rows,
+                "certificate TCB above current TCB",
+                &low_current_report,
+                &chain.vcek_der,
+                &chain.ark_der,
+                &chain.ask_der,
+                core_snp::SnpGeneration::Genoa,
+            );
 
             let mut actual = String::from("input | monitor outcome | shared outcome | same?\n");
             for (input, monitor, shared) in &rows {
-                actual.push_str(&format!("{input} | {monitor} | {shared} | {}\n", if monitor == shared { "yes" } else { "no" }));
+                actual.push_str(&format!(
+                    "{input} | {monitor} | {shared} | {}\n",
+                    if monitor == shared { "yes" } else { "no" }
+                ));
             }
             println!("\n{actual}");
             let expected = include_str!("../tests/snp_differential_expected.txt");
@@ -3818,4 +4138,14 @@ fn authenticate(chain: &SyntheticChain, report: &[u8]) -> core_snp::Result<core_
         }
     }
 
+    #[test]
+    fn parse_report_rejects_truncated_and_oversized_bytes() {
+        let report = include_bytes!("../tests/fixtures/snp/near-tinfoil-router-report.bin");
+        parse_report(report).expect("fixture SNP report must parse");
+        assert!(parse_report(&[]).is_err());
+        assert!(parse_report(&report[..report.len() - 1]).is_err());
+        let mut oversized = report.to_vec();
+        oversized.push(0);
+        assert!(parse_report(&oversized).is_err());
+    }
 }

@@ -22,11 +22,22 @@ pub const INTOTO_STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 const BUNDLE_V0_3: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 /// Fulcio claim OIDs: `.1` to `.6` hold raw UTF-8, `.8` and above a DER UTF8String.
 const EXT: [&str; 17] = [
-    "", "1.3.6.1.4.1.57264.1.1", "1.3.6.1.4.1.57264.1.2", "1.3.6.1.4.1.57264.1.3",
-    "1.3.6.1.4.1.57264.1.4", "1.3.6.1.4.1.57264.1.5", "1.3.6.1.4.1.57264.1.6",
-    "1.3.6.1.4.1.57264.1.7", "1.3.6.1.4.1.57264.1.8", "1.3.6.1.4.1.57264.1.9",
-    "1.3.6.1.4.1.57264.1.10", "1.3.6.1.4.1.57264.1.11", "1.3.6.1.4.1.57264.1.12",
-    "1.3.6.1.4.1.57264.1.13", "1.3.6.1.4.1.57264.1.14", "1.3.6.1.4.1.57264.1.15",
+    "",
+    "1.3.6.1.4.1.57264.1.1",
+    "1.3.6.1.4.1.57264.1.2",
+    "1.3.6.1.4.1.57264.1.3",
+    "1.3.6.1.4.1.57264.1.4",
+    "1.3.6.1.4.1.57264.1.5",
+    "1.3.6.1.4.1.57264.1.6",
+    "1.3.6.1.4.1.57264.1.7",
+    "1.3.6.1.4.1.57264.1.8",
+    "1.3.6.1.4.1.57264.1.9",
+    "1.3.6.1.4.1.57264.1.10",
+    "1.3.6.1.4.1.57264.1.11",
+    "1.3.6.1.4.1.57264.1.12",
+    "1.3.6.1.4.1.57264.1.13",
+    "1.3.6.1.4.1.57264.1.14",
+    "1.3.6.1.4.1.57264.1.15",
     "1.3.6.1.4.1.57264.1.16",
 ];
 
@@ -40,7 +51,11 @@ fn invalid(message: impl Into<String>) -> Error {
 
 pub fn bytes(value: &Value) -> Result<Vec<u8>, Error> {
     STANDARD
-        .decode(value.as_str().ok_or_else(|| invalid("missing base64 field"))?)
+        .decode(
+            value
+                .as_str()
+                .ok_or_else(|| invalid("missing base64 field"))?,
+        )
         .map_err(|_| invalid("invalid base64 field"))
 }
 
@@ -64,7 +79,9 @@ fn check_issued(cert: &Certificate, issuer: &Certificate) -> Result<(), Error> {
         || cert.signature_algorithm() != cert.tbs_certificate().signature()
         || cert.signature_algorithm().oid.to_string() != "1.2.840.10045.4.3.3"
     {
-        return Err(invalid("certificate issuer or signature algorithm mismatch"));
+        return Err(invalid(
+            "certificate issuer or signature algorithm mismatch",
+        ));
     }
     let key = issuer
         .tbs_certificate()
@@ -145,7 +162,10 @@ pub fn verify_chain(leaf: &Certificate, time: i64, root: &Value) -> Result<Vec<u
             .iter()
             .map(|c| bytes(&c["rawBytes"]))
             .collect::<Result<Vec<_>, _>>()?;
-        let certs: Vec<Certificate> = ders.iter().map(|d| certificate(d)).collect::<Result<Vec<_>, _>>()?;
+        let certs: Vec<Certificate> = ders
+            .iter()
+            .map(|d| certificate(d))
+            .collect::<Result<Vec<_>, _>>()?;
         if check_time(leaf, time).is_err() || check_issued(leaf, &certs[0]).is_err() {
             continue;
         }
@@ -210,14 +230,21 @@ pub fn signer(cert: &Certificate) -> Result<Signer, Error> {
             return Err(invalid("duplicate certificate extension"));
         }
         if ext.critical
-            && !matches!(oid.as_str(), "2.5.29.15" | "2.5.29.17" | "2.5.29.19" | "2.5.29.37")
+            && !matches!(
+                oid.as_str(),
+                "2.5.29.15" | "2.5.29.17" | "2.5.29.19" | "2.5.29.37"
+            )
         {
             return Err(invalid("unrecognized critical certificate extension"));
         }
     }
     let eku = ExtendedKeyUsage::from_der(required_extension(cert, "2.5.29.37")?)
         .map_err(|_| invalid("invalid extended key usage"))?;
-    if !eku.0.iter().any(|oid| oid.to_string() == "1.3.6.1.5.5.7.3.3") {
+    if !eku
+        .0
+        .iter()
+        .any(|oid| oid.to_string() == "1.3.6.1.5.5.7.3.3")
+    {
         return Err(invalid("certificate is not valid for code signing"));
     }
     let usage = KeyUsage::from_der(required_extension(cert, "2.5.29.15")?)
@@ -242,7 +269,9 @@ pub fn signer(cert: &Certificate) -> Result<Signer, Error> {
             GeneralName::UniformResourceIdentifier(uri) => Some(uri.as_str().to_owned()),
             GeneralName::Rfc822Name(name) => Some(name.as_str().to_owned()),
             GeneralName::OtherName(other) if other.type_id.to_string() == EXT[7] => {
-                std::str::from_utf8(other.value.value()).ok().map(str::to_owned)
+                std::str::from_utf8(other.value.value())
+                    .ok()
+                    .map(str::to_owned)
             }
             _ => None,
         })
@@ -340,9 +369,13 @@ pub fn authenticate(bundle: &Bundle, trusted_root: &Value) -> Result<Facts, Erro
         "payload": STANDARD.encode(&bundle.payload),
         "signatures": [{"sig": STANDARD.encode(&bundle.signature)}],
     });
-    let integrated_time =
-        rekor::verify_rekor(&bundle.tlog_entry, &envelope, &bundle.leaf_certificate_der, trusted_root)
-            .map_err(invalid)?;
+    let integrated_time = rekor::verify_rekor(
+        &bundle.tlog_entry,
+        &envelope,
+        &bundle.leaf_certificate_der,
+        trusted_root,
+    )
+    .map_err(invalid)?;
     let leaf = certificate(&bundle.leaf_certificate_der)?;
     let issuer_der = verify_chain(&leaf, integrated_time, trusted_root)?;
     let leaf_signer = signer(&leaf)?;
@@ -400,8 +433,8 @@ impl Statement {
 }
 
 pub fn statement(facts: &Facts) -> Result<Statement, Error> {
-    let statement: Value = serde_json::from_slice(&facts.payload)
-        .map_err(|_| invalid("DSSE payload is not JSON"))?;
+    let statement: Value =
+        serde_json::from_slice(&facts.payload).map_err(|_| invalid("DSSE payload is not JSON"))?;
     let subjects = statement["subject"]
         .as_array()
         .map(|subjects| {
@@ -542,9 +575,10 @@ pub fn appraise(facts: &Facts, policy: &Policy<'_>) -> Vec<Finding> {
     if !repository_ok(policy.repository) {
         return findings;
     }
-    if policy.subject_sha256.is_some_and(|digest| {
-        digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-    }) {
+    if policy
+        .subject_sha256
+        .is_some_and(|digest| digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         findings.push(Finding::InvalidArtifactDigest);
     }
     if facts.payload_type != policy.payload_type {
@@ -606,7 +640,10 @@ pub fn appraise_signer(signer: &Signer, policy: &Policy<'_>) -> Vec<Finding> {
         findings.push(Finding::IssuerMismatch);
     }
     if signer.repositories.is_empty()
-        || !signer.repositories.iter().all(|repository| repository == policy.repository)
+        || !signer
+            .repositories
+            .iter()
+            .all(|repository| repository == policy.repository)
     {
         findings.push(Finding::RepositoryMismatch);
     }

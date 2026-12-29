@@ -1,14 +1,13 @@
 //! TDX tests. `fixtures/tdx/sdk-dcap-qvl/` holds upstream dcap-qvl quote and collateral samples;
 //! `fixtures/tdx/monitor/` holds the monitor's recorded quotes, which have no collateral.
 
-use attestation_core::tdx::{self, Error, Finding, TcbFacts, TdxPolicy, TdReportFacts};
+use attestation_core::tdx::{self, Error, Finding, TcbFacts, TdReportFacts, TdxPolicy};
 use dcap_qvl::{tcb_info::TcbStatus, QuoteCollateralV3};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const SDK_QUOTE: &[u8] = include_bytes!("fixtures/tdx/sdk-dcap-qvl/tdx_quote.bin");
-const SDK_COLLATERAL: &[u8] =
-    include_bytes!("fixtures/tdx/sdk-dcap-qvl/tdx_quote_collateral.json");
+const SDK_COLLATERAL: &[u8] = include_bytes!("fixtures/tdx/sdk-dcap-qvl/tdx_quote_collateral.json");
 const SDK_TD15EX_QUOTE: &[u8] = include_bytes!("fixtures/tdx/sdk-dcap-qvl/tdx_quote_td15ex.bin");
 const SDK_TD15EX_COLLATERAL: &[u8] =
     include_bytes!("fixtures/tdx/sdk-dcap-qvl/tdx_quote_td15ex_collateral.json");
@@ -31,7 +30,10 @@ const MONITOR_QUOTES: [(&str, &[u8]); 6] = [
         "nanogpt-chutes-binding-sample-intel-quote.bin",
         include_bytes!("fixtures/tdx/monitor/nanogpt-chutes-binding-sample-intel-quote.bin"),
     ),
-    ("confidentialai-attest-lb-2026-11-03-quote.bin", CONFIDENTIALAI_QUOTE),
+    (
+        "confidentialai-attest-lb-2026-11-03-quote.bin",
+        CONFIDENTIALAI_QUOTE,
+    ),
     (
         "venice-aci1-run3131-intel-quote.bin",
         include_bytes!("fixtures/tdx/monitor/venice-aci1-run3131-intel-quote.bin"),
@@ -101,7 +103,10 @@ fn sdk_quote_and_collateral_pairs_authenticate_at_the_sdk_test_times() {
     assert_eq!(hex(&td15ex.report.mr_td), TD15EX_MR_TD);
 
     let json = serde_json::to_string(&td15ex).unwrap();
-    assert_eq!(serde_json::from_str::<tdx::TdxFacts>(&json).unwrap(), td15ex);
+    assert_eq!(
+        serde_json::from_str::<tdx::TdxFacts>(&json).unwrap(),
+        td15ex
+    );
 }
 
 #[test]
@@ -117,13 +122,18 @@ fn tampered_truncated_and_stale_are_errors_never_findings() {
     assert!(not_genuine(&quote, NOW_SECS).starts_with("TDX DCAP quote verification failed"));
     let mut td15ex = SDK_TD15EX_QUOTE.to_vec();
     td15ex[48 + 6 + 649] ^= 0x01;
-    assert!(tdx::authenticate(&td15ex, &collateral(SDK_TD15EX_COLLATERAL), TD15EX_NOW_SECS)
-        .unwrap_err()
-        .to_string()
-        .starts_with("TDX DCAP quote verification failed"));
+    assert!(
+        tdx::authenticate(&td15ex, &collateral(SDK_TD15EX_COLLATERAL), TD15EX_NOW_SECS)
+            .unwrap_err()
+            .to_string()
+            .starts_with("TDX DCAP quote verification failed")
+    );
     assert!(not_genuine(SDK_QUOTE, 1_767_225_600).starts_with("TDX DCAP quote verification"));
     assert!(not_genuine(&[], NOW_SECS).starts_with("TDX DCAP quote verification"));
-    assert!(matches!(tdx::parse(&SDK_QUOTE[..100]), Err(Error::Malformed(_))));
+    assert!(matches!(
+        tdx::parse(&SDK_QUOTE[..100]),
+        Err(Error::Malformed(_))
+    ));
     let mut quote = SDK_TD15EX_QUOTE.to_vec();
     quote[50] ^= 0x01;
     assert!(matches!(tdx::parse(&quote), Err(Error::Malformed(_))));
@@ -187,15 +197,29 @@ fn every_monitor_quote_parses_to_what_the_monitor_tests_assert() {
             ("tdAttributes", facts.td_attributes.as_slice()),
             ("xfam", facts.xfam.as_slice()),
         ] {
-            assert_eq!(hex(actual), recorded[name][field].as_str().unwrap(), "{name} {field}");
+            assert_eq!(
+                hex(actual),
+                recorded[name][field].as_str().unwrap(),
+                "{name} {field}"
+            );
         }
-        assert_eq!(hex(&facts.report_data), recorded[name]["quote_report_data"].as_str().unwrap());
-        assert_eq!(hex(&facts.report_data[32..]), recorded[name]["nonce"].as_str().unwrap());
+        assert_eq!(
+            hex(&facts.report_data),
+            recorded[name]["quote_report_data"].as_str().unwrap()
+        );
+        assert_eq!(
+            hex(&facts.report_data[32..]),
+            recorded[name]["nonce"].as_str().unwrap()
+        );
     }
 
     for (name, _) in MONITOR_QUOTES {
         let facts = get(name);
-        assert_eq!(tdx::appraise_report(&facts, &monitor_policy()), [], "{name}");
+        assert_eq!(
+            tdx::appraise_report(&facts, &monitor_policy()),
+            [],
+            "{name}"
+        );
         assert_eq!(tdx::appraise_report(&facts, &sdk_policy()), [], "{name}");
     }
 }
@@ -205,7 +229,11 @@ fn monitor_policy_findings_match_the_monitor_policy_tests() {
     let prem = tdx::parse(PREM_QUOTE).unwrap();
     let default = monitor_policy();
     assert_eq!(tdx::appraise_report(&prem, &default), []);
-    let zeroed = TdReportFacts { td_attributes: [0; 8], xfam: [0; 8], ..prem.clone() };
+    let zeroed = TdReportFacts {
+        td_attributes: [0; 8],
+        xfam: [0; 8],
+        ..prem.clone()
+    };
     assert_eq!(
         tdx::appraise_report(&zeroed, &default),
         [Finding::TdAttributeRequiredMissing { bit: 28 }]
@@ -218,15 +246,24 @@ fn monitor_policy_findings_match_the_monitor_policy_tests() {
     );
     let mut xfam = prem.clone();
     xfam.xfam[7] |= 0x80;
-    assert_eq!(tdx::appraise_report(&xfam, &default), [Finding::XfamDisallowed { bit: 63 }]);
+    assert_eq!(
+        tdx::appraise_report(&xfam, &default),
+        [Finding::XfamDisallowed { bit: 63 }]
+    );
     let mut permissive = default.clone();
     permissive.xfam_allowed[7] |= 0x80;
     assert_eq!(tdx::appraise_report(&xfam, &permissive), []);
     let mut debug = prem.clone();
     debug.td_attributes[0] |= 1;
     permissive.tdattributes_allowed[0] |= 1;
-    assert_eq!(tdx::appraise_report(&debug, &permissive), [Finding::TdAttributeDebugSet]);
-    assert_eq!(tdx::appraise_report(&debug, &default), [Finding::TdAttributeDebugSet]);
+    assert_eq!(
+        tdx::appraise_report(&debug, &permissive),
+        [Finding::TdAttributeDebugSet]
+    );
+    assert_eq!(
+        tdx::appraise_report(&debug, &default),
+        [Finding::TdAttributeDebugSet]
+    );
 
     let mut any = TdReportFacts {
         tee_tcb_svn: default.minimum_tee_tcb_svn,
@@ -237,7 +274,9 @@ fn monitor_policy_findings_match_the_monitor_policy_tests() {
     };
     assert_eq!(tdx::appraise_report(&any, &default), []);
 
-    let below = [Finding::TcbSvnBelowMinimum { tee_tcb_svn: prem.tee_tcb_svn }];
+    let below = [Finding::TcbSvnBelowMinimum {
+        tee_tcb_svn: prem.tee_tcb_svn,
+    }];
     stricter = default.clone();
     stricter.minimum_tee_tcb_svn = [0xff; 16];
     assert_eq!(tdx::appraise_report(&prem, &stricter), below);
@@ -253,20 +292,37 @@ fn monitor_policy_findings_match_the_monitor_policy_tests() {
     stricter = default.clone();
     stricter.xfam_allowed = [0; 8];
     let findings = tdx::appraise_report(&prem, &stricter);
-    assert!(!findings.is_empty() && findings.iter().all(|f| matches!(f, Finding::XfamDisallowed { .. })));
+    assert!(
+        !findings.is_empty()
+            && findings
+                .iter()
+                .all(|f| matches!(f, Finding::XfamDisallowed { .. }))
+    );
 
     stricter = default.clone();
     stricter.accepted_mr_seams = vec![hex(&prem.mr_seam)];
     assert_eq!(tdx::appraise_report(&prem, &stricter), []);
     assert_eq!(
         tdx::appraise_report(&any, &stricter),
-        [Finding::MrSeamNotAllowlisted { mr_seam: [0x42; 48] }]
+        [Finding::MrSeamNotAllowlisted {
+            mr_seam: [0x42; 48]
+        }]
     );
     any.tee_tcb_svn = [0; 16];
     any.td_attributes = [0xff; 8];
     let findings = tdx::appraise_report(&any, &stricter);
-    assert_eq!(findings[0], Finding::TcbSvnBelowMinimum { tee_tcb_svn: [0; 16] });
-    assert_eq!(findings[1], Finding::MrSeamNotAllowlisted { mr_seam: [0x42; 48] });
+    assert_eq!(
+        findings[0],
+        Finding::TcbSvnBelowMinimum {
+            tee_tcb_svn: [0; 16]
+        }
+    );
+    assert_eq!(
+        findings[1],
+        Finding::MrSeamNotAllowlisted {
+            mr_seam: [0x42; 48]
+        }
+    );
     assert_eq!(findings[2], Finding::TdAttributeDebugSet);
 }
 
@@ -279,7 +335,9 @@ fn tcb_findings_carry_status_advisories_and_component_status() {
         qe_status: qe,
     };
     let both_up_to_date = (TcbStatus::UpToDate, TcbStatus::UpToDate);
-    let advisory = || Finding::Advisories { advisory_ids: vec!["INTEL-SA-00000".into()] };
+    let advisory = || Finding::Advisories {
+        advisory_ids: vec!["INTEL-SA-00000".into()],
+    };
     for status in [
         "OutOfDate",
         "OutOfDateConfigurationNeeded",
@@ -288,12 +346,27 @@ fn tcb_findings_carry_status_advisories_and_component_status() {
         "Revoked",
     ] {
         assert_eq!(
-            tdx::appraise_tcb(&tcb(status, &["INTEL-SA-00000"], both_up_to_date.0, both_up_to_date.1)),
-            [Finding::TcbNotUpToDate { status: status.into() }, advisory()]
+            tdx::appraise_tcb(&tcb(
+                status,
+                &["INTEL-SA-00000"],
+                both_up_to_date.0,
+                both_up_to_date.1
+            )),
+            [
+                Finding::TcbNotUpToDate {
+                    status: status.into()
+                },
+                advisory()
+            ]
         );
     }
     assert_eq!(
-        tdx::appraise_tcb(&tcb("UpToDate", &["INTEL-SA-00000"], both_up_to_date.0, both_up_to_date.1)),
+        tdx::appraise_tcb(&tcb(
+            "UpToDate",
+            &["INTEL-SA-00000"],
+            both_up_to_date.0,
+            both_up_to_date.1
+        )),
         [advisory()]
     );
     assert_eq!(
@@ -314,10 +387,19 @@ fn tcb_findings_carry_status_advisories_and_component_status() {
 #[test]
 fn every_finding_has_a_stable_kebab_case_code_and_a_display() {
     let findings = [
-        Finding::TcbNotUpToDate { status: "OutOfDate".into() },
-        Finding::Advisories { advisory_ids: vec![] },
-        Finding::TcbComponentNotUpToDate { platform: TcbStatus::UpToDate, qe: TcbStatus::Revoked },
-        Finding::TcbSvnBelowMinimum { tee_tcb_svn: [0; 16] },
+        Finding::TcbNotUpToDate {
+            status: "OutOfDate".into(),
+        },
+        Finding::Advisories {
+            advisory_ids: vec![],
+        },
+        Finding::TcbComponentNotUpToDate {
+            platform: TcbStatus::UpToDate,
+            qe: TcbStatus::Revoked,
+        },
+        Finding::TcbSvnBelowMinimum {
+            tee_tcb_svn: [0; 16],
+        },
         Finding::MrSeamNotAllowlisted { mr_seam: [0; 48] },
         Finding::TdAttributeDebugSet,
         Finding::TdAttributeRequiredMissing { bit: 28 },

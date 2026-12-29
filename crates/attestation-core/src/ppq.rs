@@ -26,9 +26,7 @@ pub enum PpqError {
 impl fmt::Display for PpqError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PpqError::Evidence(message) | PpqError::Certificate(message) => {
-                f.write_str(message)
-            }
+            PpqError::Evidence(message) | PpqError::Certificate(message) => f.write_str(message),
             PpqError::Json(error) => write!(f, "{error}"),
         }
     }
@@ -131,12 +129,9 @@ pub fn dsse_payload(bundle: &serde_json::Value) -> Result<serde_json::Value, Ppq
         .ok_or_else(|| evidence("PPQ Sigstore bundle has no DSSE payload"))?;
     let payload_bytes = base64::engine::general_purpose::STANDARD
         .decode(payload_b64)
-        .map_err(|error| {
-            evidence(format!("PPQ DSSE payload base64 decode failed: {error}"))
-        })?;
-    serde_json::from_slice(&payload_bytes).map_err(|error| {
-        evidence(format!("PPQ DSSE payload JSON decode failed: {error}"))
-    })
+        .map_err(|error| evidence(format!("PPQ DSSE payload base64 decode failed: {error}")))?;
+    serde_json::from_slice(&payload_bytes)
+        .map_err(|error| evidence(format!("PPQ DSSE payload JSON decode failed: {error}")))
 }
 
 pub const PPQ_SIGSTORE_PREDICATE_TYPE: &str =
@@ -252,8 +247,8 @@ fn pem_to_certificate_der(pem: &str) -> Result<Vec<u8>, PpqError> {
 pub fn parse_enclave_certificate(pem: &str) -> Result<PpqCertificateFacts, PpqError> {
     let der = pem_to_certificate_der(pem)?;
 
-    let cert = x509_cert::Certificate::from_der(&der)
-        .map_err(|error| certificate(error.to_string()))?;
+    let cert =
+        x509_cert::Certificate::from_der(&der).map_err(|error| certificate(error.to_string()))?;
     let mut san = None;
     for ext in cert.tbs_certificate().extensions().into_iter().flatten() {
         if ext.extn_id.to_string() == "2.5.29.17" {
@@ -332,7 +327,9 @@ pub fn decode_san_chunks(
         let mut labels = name.split('.');
         let first = labels.next().unwrap_or("");
         let contributes = if rules.prefix_is_second_label {
-            labels.next().is_some_and(|label| label.eq_ignore_ascii_case(prefix))
+            labels
+                .next()
+                .is_some_and(|label| label.eq_ignore_ascii_case(prefix))
         } else {
             name.contains(&infix)
         };
@@ -502,7 +499,9 @@ pub fn appraise_monitor_certificate(
         certificate(format!("Failed to parse PPQ enclave certificate: {error}"))
     })?;
     let spki_sha256 = certificate_spki_sha256_hex_from_cert(&cert).map_err(|error| {
-        certificate(format!("Failed to hash PPQ enclave certificate key: {error}"))
+        certificate(format!(
+            "Failed to hash PPQ enclave certificate key: {error}"
+        ))
     })?;
 
     let mut sans = Vec::new();
@@ -531,9 +530,8 @@ pub fn appraise_monitor_certificate(
     let hpke_public_key = decode_san_chunks(&sans, "hpke", SPARSE_SAN_CHUNKS)?;
     let hpke_hex = hex_lower(&hpke_public_key);
     let hatt_bytes = decode_san_chunks(&sans, "hatt", SPARSE_SAN_CHUNKS)?;
-    let cert_attestation_hash = String::from_utf8(hatt_bytes).map_err(|error| {
-        certificate(format!("Invalid PPQ attestation hash SAN utf8: {error}"))
-    })?;
+    let cert_attestation_hash = String::from_utf8(hatt_bytes)
+        .map_err(|error| certificate(format!("Invalid PPQ attestation hash SAN utf8: {error}")))?;
     let computed_attestation_hash = attestation_document_hash(attestation_format, attestation_body);
 
     Ok(MonitorCertificateBinding {
@@ -566,8 +564,8 @@ pub struct PpqFacts {
 pub fn authenticate_ppq_bundle(bundle: &PpqBundle) -> Result<PpqFacts, PpqError> {
     let doc = &bundle.attestation_report;
     let format = PpqQuoteFormat::parse(&doc.format)?;
-    let quote = tinfoil::decode_attestation_body(&doc.body, tinfoil::SDK_LIMITS)
-        .map_err(body_error)?;
+    let quote =
+        tinfoil::decode_attestation_body(&doc.body, tinfoil::SDK_LIMITS).map_err(body_error)?;
     if !quote_shape_is_valid(format, quote.len()) {
         return Err(evidence(match format {
             PpqQuoteFormat::SevSnpGuestV2 => "invalid PPQ SNP report length",
@@ -578,7 +576,9 @@ pub fn authenticate_ppq_bundle(bundle: &PpqBundle) -> Result<PpqFacts, PpqError>
     let certificate = parse_enclave_certificate(&bundle.enclave_cert)?;
     let names: Vec<&str> = certificate.dns_sans.iter().map(String::as_str).collect();
     let domain_matches = !bundle.domain.is_empty()
-        && names.iter().any(|name| dns_name_matches(name, &bundle.domain));
+        && names
+            .iter()
+            .any(|name| dns_name_matches(name, &bundle.domain));
     let hpke_public_key = decode_san_chunks(&names, "hpke", CANONICAL_SAN_CHUNKS)?;
     let attestation_hash = decode_san_chunks(&names, "hatt", CANONICAL_SAN_CHUNKS)?;
     let attestation_doc_hash = attestation_document_hash(&doc.format, &doc.body);
@@ -696,9 +696,7 @@ impl PpqQuoteFinding {
 impl fmt::Display for PpqQuoteFinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
-            Self::CertificateSpkiMismatch => {
-                "PPQ certificate SPKI does not match parsed SPKI"
-            }
+            Self::CertificateSpkiMismatch => "PPQ certificate SPKI does not match parsed SPKI",
             Self::FormatOrHardwareMismatch => {
                 "PPQ quote verifier returned the wrong format or hardware"
             }
@@ -710,6 +708,7 @@ impl fmt::Display for PpqQuoteFinding {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn appraise_ppq_quote_binding(
     enclave_certificate_der: &[u8],
     parsed_spki_sha256: &str,
@@ -752,7 +751,10 @@ mod tests {
     fn strict_chunks_require_contiguous_indices() {
         let names = ["00mzxw6.hpke.example", "01mztwq2lk.hpke.example"];
         assert!(decode_san_chunks(&names, "hpke", CANONICAL_SAN_CHUNKS).is_ok());
-        let sparse = ["00mzxw6.hpke.example".to_string(), "05mztwq2lk.hpke.example".to_string()];
+        let sparse = [
+            "00mzxw6.hpke.example".to_string(),
+            "05mztwq2lk.hpke.example".to_string(),
+        ];
         let sparse_refs: Vec<&str> = sparse.iter().map(String::as_str).collect();
         assert!(decode_san_chunks(&sparse_refs, "hpke", CANONICAL_SAN_CHUNKS).is_err());
         assert!(decode_san_chunks(&sparse, "hpke", SPARSE_SAN_CHUNKS).is_ok());
@@ -805,7 +807,11 @@ mod tests {
     fn router_key_appraisal_facts() {
         let report_data = format!("{}{}", "aa".repeat(32), "bb".repeat(32));
         assert_eq!(
-            appraise_router_key(Some("aa".repeat(32).as_str()), &"cc".repeat(32), &report_data),
+            appraise_router_key(
+                Some("aa".repeat(32).as_str()),
+                &"cc".repeat(32),
+                &report_data
+            ),
             (Some(false), Some(true))
         );
         assert_eq!(appraise_router_key(None, "cc", &report_data), (None, None));

@@ -21,10 +21,8 @@ const PROVIDER_HTTP_TIMEOUT_SECS: u64 = 30;
 /// evidence GET gets its own timeout.
 const CHUTES_EVIDENCE_TIMEOUT_SECS: u64 = 75;
 const CHUTES_EVIDENCE_MAX_BYTES: u64 = 16 * 1024 * 1024;
-const CHUTES_EVIDENCE_RETRY_BACKOFF: std::time::Duration =
-    std::time::Duration::from_millis(500);
-const CHUTES_EVIDENCE_CONNECT_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(5);
+const CHUTES_EVIDENCE_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(500);
+const CHUTES_EVIDENCE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const PRIVATEMODE_MANIFEST_URL: &str =
     "https://cdn.confidential.cloud/privatemode/v2/manifest.json";
 
@@ -660,43 +658,43 @@ where
             let progress_ref = &progress;
             let results = crate::ppq::scope_router_tls_captures(
                 stream::iter(group)
-                .map(|(index, target)| {
-                    let policy = policy.clone();
-                    let runner = runner.clone();
-                    async move {
-                        {
-                            let mut attempt = progress_ref
-                                .lock()
-                                .map_err(|_| anyhow::anyhow!("provider progress mutex poisoned"))?;
-                            attempt.attempted_target_ids.push(target.id.clone());
-                            if let Some(sink) = sink {
-                                sink(RunProgress::AttemptUpdated(&mut attempt))?;
-                            }
-                        }
-                        let mut result = runner(target, policy).await;
-                        log_check_result(&result);
-                        {
-                            let mut attempt = progress_ref
-                                .lock()
-                                .map_err(|_| anyhow::anyhow!("provider progress mutex poisoned"))?;
-                            attempt.completed_target_ids.push(result.id.clone());
-                            if let Some(sink) = sink {
-                                sink(RunProgress::CheckCompleted {
-                                    attempt: &mut attempt,
-                                    check: &result,
+                    .map(|(index, target)| {
+                        let policy = policy.clone();
+                        let runner = runner.clone();
+                        async move {
+                            {
+                                let mut attempt = progress_ref.lock().map_err(|_| {
+                                    anyhow::anyhow!("provider progress mutex poisoned")
                                 })?;
+                                attempt.attempted_target_ids.push(target.id.clone());
+                                if let Some(sink) = sink {
+                                    sink(RunProgress::AttemptUpdated(&mut attempt))?;
+                                }
                             }
-                        }
-                        if sink.is_some() {
-                            for artifact in &mut result.evidence_artifacts {
-                                artifact.content = Vec::new();
+                            let mut result = runner(target, policy).await;
+                            log_check_result(&result);
+                            {
+                                let mut attempt = progress_ref.lock().map_err(|_| {
+                                    anyhow::anyhow!("provider progress mutex poisoned")
+                                })?;
+                                attempt.completed_target_ids.push(result.id.clone());
+                                if let Some(sink) = sink {
+                                    sink(RunProgress::CheckCompleted {
+                                        attempt: &mut attempt,
+                                        check: &result,
+                                    })?;
+                                }
                             }
+                            if sink.is_some() {
+                                for artifact in &mut result.evidence_artifacts {
+                                    artifact.content = Vec::new();
+                                }
+                            }
+                            Ok::<_, anyhow::Error>((index, result))
                         }
-                        Ok::<_, anyhow::Error>((index, result))
-                    }
-                })
-                .buffer_unordered(concurrency)
-                .try_collect::<Vec<_>>(),
+                    })
+                    .buffer_unordered(concurrency)
+                    .try_collect::<Vec<_>>(),
             )
             .await?;
             let mut attempt = progress
@@ -874,7 +872,7 @@ fn extract_model_ids_detailed(
             });
             continue;
         };
-        if is_confidential_catalog_model(provider, &id, &model) {
+        if is_confidential_catalog_model(provider, &id, model) {
             ids.insert(id);
         } else {
             exclusions.push(ProviderAttemptExclusion {
@@ -916,9 +914,7 @@ fn is_confidential_catalog_model(provider: &str, model: &str, payload: &serde_js
             model.to_ascii_lowercase().contains("e2ee")
                 || model.to_ascii_lowercase().starts_with("e2ee-")
         }
-        "tinfoil" => {
-            true
-        }
+        "tinfoil" => true,
         "redpill" => {
             let owned_by = payload
                 .get("owned_by")
@@ -1518,7 +1514,10 @@ fn derive_workload_reference_with_policy(
                 ("replica_config", replica.config_name.as_str()),
                 ("replica_config_digest", replica.config_digest.as_str()),
                 ("replica_runtime_tag", replica.runtime_tag.as_str()),
-                ("replica_launch_measurement", replica.launch_measurement.as_str()),
+                (
+                    "replica_launch_measurement",
+                    replica.launch_measurement.as_str(),
+                ),
             ] {
                 if !value.is_empty() {
                     components.insert(key.to_string(), value.to_string());
@@ -1584,7 +1583,10 @@ fn derive_workload_reference_with_policy(
         .filter(|evidence| evidence.pcr0_pinned && evidence.document.authenticated())
         .and_then(|evidence| Some((evidence, evidence.build.as_ref()?)))
     {
-        for (index, key) in ["nitro_pcr0", "nitro_pcr1", "nitro_pcr2"].into_iter().enumerate() {
+        for (index, key) in ["nitro_pcr0", "nitro_pcr1", "nitro_pcr2"]
+            .into_iter()
+            .enumerate()
+        {
             put(key, evidence.document.pcrs.get(&index).map(String::as_str));
         }
         digest_before_pins = Some(stable_json_hash(&("signed-release", &components)));
@@ -1623,8 +1625,7 @@ fn derive_workload_reference_with_policy(
     }
     Some(WorkloadReference {
         basis: basis.to_string(),
-        digest: digest_before_pins
-            .unwrap_or_else(|| stable_json_hash(&(basis, &components))),
+        digest: digest_before_pins.unwrap_or_else(|| stable_json_hash(&(basis, &components))),
         components,
     })
 }
@@ -1932,8 +1933,8 @@ fn derive_verification_gates_with_policy(
     // Only a Sigstore-verified release by the configured signer counts as verified. A
     // quote-bound compose hash or provider-served manifest only proves the deployment equals
     // what the provider publishes, so it stays not proven.
-    let workload_verified = (!delegated_model_check && result.sigstore_match == Some(true))
-        || admission_credited;
+    let workload_verified =
+        (!delegated_model_check && result.sigstore_match == Some(true)) || admission_credited;
     let provider_reference_bound = !delegated_model_check
         && (result.compose_hash_vs_tcb == Some(true)
             || result
@@ -2027,7 +2028,11 @@ fn derive_verification_gates_with_policy(
             Some(check) if check.status == "verified" => {
                 match (row("workload_model"), row("gpu_count_commitment")) {
                     (Some(model), Some(gpus)) if model.status == "verified" => gate(
-                        if gpus.status == "verified" { GateState::Verified } else { GateState::NotProven },
+                        if gpus.status == "verified" {
+                            GateState::Verified
+                        } else {
+                            GateState::NotProven
+                        },
                         if gpus.status == "verified" {
                             format!("{}. {}", check.reason, model.reason)
                         } else {
@@ -2119,9 +2124,8 @@ fn derive_verification_gates_with_policy(
             .map(|p| (p.signed.len(), p.reviewed_digest.len(), p.uncovered.clone()))
             .unwrap_or((0, 0, Vec::new()));
         let images_word = if signed == 1 { "image" } else { "images" };
-        let split = format!(
-            "{signed} {images_word} by signed provenance, {reviewed} by reviewed digest"
-        );
+        let split =
+            format!("{signed} {images_word} by signed provenance, {reviewed} by reviewed digest");
         let unverified_files: Vec<&str> = replay
             .files
             .iter()
@@ -2239,9 +2243,7 @@ fn derive_verification_gates_with_policy(
     {
         gate(
             GateState::NotProven,
-            format!(
-                "This check verified the replica's workload but not build provenance: {gap}."
-            ),
+            format!("This check verified the replica's workload but not build provenance: {gap}."),
         )
     } else {
         gate(
@@ -2261,9 +2263,11 @@ fn derive_verification_gates_with_policy(
             result.tls_matches == Some(true)
         };
     let route = if target.check_type == "confidentialai" {
-        let bound_by = |pins: &crate::c8s::C8sReleasePins| match pins.route_token_key_binding {
+        let bound_by = |pins: &crate::c8s::C8sReleasePins| {
+            match pins.route_token_key_binding {
             Some(crate::c8s::OperatorKeyBinding::TrustAuthority) => "the operator key the deployment's attested Trust Authority was launched to trust (its launch file names the key; the node's RTMR3 replays from the chain that key signs)",
             _ => "the operator key the attested node was launched to trust (bound in RTMR3)",
+        }
         };
         match result.c8s_pins.as_ref() {
             Some(pins) if pins.route_pinned() && pins.route_token_verified == Some(false) => gate(
@@ -2402,8 +2406,7 @@ fn derive_route_evidence(target: &CheckTarget, result: &CheckOutput) -> RouteEvi
             {
                 route.route_binding = "verified".to_string();
                 if self_route {
-                    route.route_binding_basis =
-                        Some("direct-attested-endpoint".to_string());
+                    route.route_binding_basis = Some("direct-attested-endpoint".to_string());
                 }
             }
         }
@@ -2905,10 +2908,7 @@ async fn run_tinfoil_router_model_check(
                     policy,
                     result.admission.as_ref(),
                     result.router.images_verified,
-                    quote_policy_rejection(
-                        result.router.tdx.as_ref(),
-                        result.router.snp.as_ref(),
-                    ),
+                    quote_policy_rejection(result.router.tdx.as_ref(), result.router.snp.as_ref()),
                     // Tinfoil's router is the one this run measured itself.
                     true,
                 ),
@@ -3339,8 +3339,12 @@ fn tinfoil_route_failure_reasons_with_admission(
             "Source provenance not verified for the attested replica: {gap}"
         )));
     }
-    let gap = replica_listing_gap(result.admission.as_ref())
-        .or_else(|| result.admission.is_none().then_some("router admission was not checked"));
+    let gap = replica_listing_gap(result.admission.as_ref()).or_else(|| {
+        result
+            .admission
+            .is_none()
+            .then_some("router admission was not checked")
+    });
     if let Some(gap) = gap {
         failures.push(VerificationFailure::incomplete(format!(
             "Route to an attested model server not shown: {gap}"
@@ -3477,14 +3481,16 @@ fn near_apply_gateway_semantics(
     output.gateway_tls_bound = gateway.tls_bound;
 
     if gateway.quote_verified == Some(false) || gateway.tls_bound == Some(false) {
-        let reason = gateway.rejection_reason.as_deref().unwrap_or(
-            if gateway.tls_bound == Some(false) {
-                "the TLS certificate of the connection that returned the report \
+        let reason =
+            gateway
+                .rejection_reason
+                .as_deref()
+                .unwrap_or(if gateway.tls_bound == Some(false) {
+                    "the TLS certificate of the connection that returned the report \
                  is not the one the gateway attestation binds (tls_cert_fingerprint)"
-            } else {
-                "the gateway attestation did not verify"
-            },
-        );
+                } else {
+                    "the gateway attestation did not verify"
+                });
         let detail = format!("NEAR gateway verification failed: {reason}");
         output.status = "failed".to_string();
         output.error = Some(match output.error.take() {
@@ -4063,7 +4069,6 @@ struct ChutesImageUser {
     username: Option<String>,
 }
 
-
 #[derive(Debug, Deserialize)]
 struct ChutesEvidenceResponse {
     evidence: Vec<ChutesEvidenceItem>,
@@ -4087,7 +4092,6 @@ fn chutes_evidence_nonce() -> String {
     rand::rng().fill_bytes(&mut nonce);
     hex::encode(nonce)
 }
-
 
 fn chutes_image_ref(chute: &ChutesListItem) -> Option<String> {
     let image = chute.image.as_ref()?;
@@ -4322,9 +4326,14 @@ async fn fetch_chutes_evidence(
     max_bytes: u64,
     retry_backoff: std::time::Duration,
 ) -> Result<ChutesEvidenceFetch, (u32, String, ChutesEvidenceFetchError)> {
-    fetch_chutes_evidence_with(base_url, chute_id, retry_backoff, |url: String| {
-        async move { chutes_evidence_attempt(client, &url, api_key, timeout, max_bytes).await }
-    })
+    fetch_chutes_evidence_with(
+        base_url,
+        chute_id,
+        retry_backoff,
+        |url: String| async move {
+            chutes_evidence_attempt(client, &url, api_key, timeout, max_bytes).await
+        },
+    )
     .await
 }
 
@@ -4365,7 +4374,9 @@ where
                     attempts,
                 });
             }
-            Err(ChutesEvidenceFetchError::Transport { retryable: true, .. }) if !retried => {
+            Err(ChutesEvidenceFetchError::Transport {
+                retryable: true, ..
+            }) if !retried => {
                 retried = true;
                 tokio::time::sleep(retry_backoff).await;
             }
@@ -4408,7 +4419,6 @@ fn chutes_image_from_metadata(
         }),
     })
 }
-
 
 async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput {
     let api_key = target.metadata.get("api_key").cloned().unwrap_or_default();
@@ -4749,56 +4759,61 @@ async fn run_chutes_check(target: &CheckTarget, policy: &Policy) -> CheckOutput 
         e2ee_public_key: (!e2e_pubkey.is_empty()).then(|| e2e_pubkey.to_string()),
         e2ee_key_algo: (!e2e_pubkey.is_empty()).then(|| "ML-KEM-768".to_string()),
         config_images,
-        manifest_workloads: Some(manifest_workloads.into_iter().chain([
-            format!("certificate-present:{}", item.certificate.is_some()),
-            format!("gpu-evidence-count:{}", item.gpu_evidence.len()),
-            format!(
-                "revision:{}",
-                chute.revision.as_deref().unwrap_or("not-shown")
-            ),
-            format!(
-                "lock-modules:{}",
-                chute
-                    .lock_modules
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "not-shown".to_string())
-            ),
-            format!(
-                "external-egress:{}",
-                chute
-                    .allow_external_egress
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "not-shown".to_string())
-            ),
-            format!(
-                "chutes-version:{}",
-                chute.chutes_version.as_deref().unwrap_or("not-shown")
-            ),
-            format!(
-                "image-id:{}",
-                chute
-                    .image
-                    .as_ref()
-                    .and_then(|image| image.image_id.as_deref())
-                    .unwrap_or("not-shown")
-            ),
-            format!(
-                "image-status:{}",
-                chute
-                    .image
-                    .as_ref()
-                    .and_then(|image| image.status.as_deref())
-                    .unwrap_or("not-shown")
-            ),
-            format!(
-                "image-chutes-version:{}",
-                chute
-                    .image
-                    .as_ref()
-                    .and_then(|image| image.chutes_version.as_deref())
-                    .unwrap_or("not-shown")
-            ),
-        ]).collect()),
+        manifest_workloads: Some(
+            manifest_workloads
+                .into_iter()
+                .chain([
+                    format!("certificate-present:{}", item.certificate.is_some()),
+                    format!("gpu-evidence-count:{}", item.gpu_evidence.len()),
+                    format!(
+                        "revision:{}",
+                        chute.revision.as_deref().unwrap_or("not-shown")
+                    ),
+                    format!(
+                        "lock-modules:{}",
+                        chute
+                            .lock_modules
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "not-shown".to_string())
+                    ),
+                    format!(
+                        "external-egress:{}",
+                        chute
+                            .allow_external_egress
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "not-shown".to_string())
+                    ),
+                    format!(
+                        "chutes-version:{}",
+                        chute.chutes_version.as_deref().unwrap_or("not-shown")
+                    ),
+                    format!(
+                        "image-id:{}",
+                        chute
+                            .image
+                            .as_ref()
+                            .and_then(|image| image.image_id.as_deref())
+                            .unwrap_or("not-shown")
+                    ),
+                    format!(
+                        "image-status:{}",
+                        chute
+                            .image
+                            .as_ref()
+                            .and_then(|image| image.status.as_deref())
+                            .unwrap_or("not-shown")
+                    ),
+                    format!(
+                        "image-chutes-version:{}",
+                        chute
+                            .image
+                            .as_ref()
+                            .and_then(|image| image.chutes_version.as_deref())
+                            .unwrap_or("not-shown")
+                    ),
+                ])
+                .collect(),
+        ),
         ..CheckOutput::ok(&status)
     }
 }
@@ -4954,10 +4969,9 @@ fn ppq_failure_reasons_with_admission(
             "PPQ certificate domain metadata is not authenticated by a trusted certificate chain",
         ));
     }
-    let replica_listed = result
-        .admission
-        .as_ref()
-        .is_some_and(|admission| admission.replica.is_some() && admission.replica_listed == Some(true));
+    let replica_listed = result.admission.as_ref().is_some_and(|admission| {
+        admission.replica.is_some() && admission.replica_listed == Some(true)
+    });
     if !(admission_credited && replica_listed) {
         failures.push(VerificationFailure::incomplete(
             match replica_listing_gap(result.admission.as_ref()) {
@@ -5046,7 +5060,10 @@ fn maple_failure_reasons(evidence: &crate::maple::MapleEvidence) -> Vec<Verifica
     if evidence.build.is_none() {
         failures.push(VerificationFailure::incomplete(format!(
             "Maple build provenance was not verified: {}",
-            evidence.build_gap.as_deref().unwrap_or("no reason recorded"),
+            evidence
+                .build_gap
+                .as_deref()
+                .unwrap_or("no reason recorded"),
         )));
     }
 
@@ -5056,7 +5073,9 @@ fn maple_failure_reasons(evidence: &crate::maple::MapleEvidence) -> Vec<Verifica
 fn maple_build_detail(build: &crate::ghattest::AttestationProvenance) -> String {
     let runner = match build.runner_environment.as_deref() {
         Some("github-hosted") => "",
-        Some(_) => " The build ran on a machine not hosted by GitHub, so it also rests on that machine.",
+        Some(_) => {
+            " The build ran on a machine not hosted by GitHub, so it also rests on that machine."
+        }
         None => " The record does not say what kind of machine ran the build.",
     };
     format!(
@@ -5149,7 +5168,8 @@ async fn run_confidentialai_check(target: &CheckTarget, policy: &Policy) -> Chec
         Err(e) => return CheckOutput::err(e),
     };
     let receipt = &result.receipt;
-    let mut pins = crate::c8s::verify_release_pins(origin, receipt, &policy.confidentialai, &policy.tdx).await;
+    let mut pins =
+        crate::c8s::verify_release_pins(origin, receipt, &policy.confidentialai, &policy.tdx).await;
     let failures = confidentialai_failures(&receipt.errors, &mut pins);
     let (status, error) = status_from_failures(failures);
 
@@ -5363,10 +5383,13 @@ fn confidentialai_stamp_failures(pins: &crate::c8s::C8sReleasePins) -> Vec<Verif
     vec![VerificationFailure::incomplete(reason)]
 }
 
-fn confidentialai_gpu_failure(pins: &mut crate::c8s::C8sReleasePins) -> Option<VerificationFailure> {
+fn confidentialai_gpu_failure(
+    pins: &mut crate::c8s::C8sReleasePins,
+) -> Option<VerificationFailure> {
     if pins.node_image_pinned() {
-        pins.notes
-            .push("GPU: measured-boot gate in pinned node image; no GPU report is served".to_string());
+        pins.notes.push(
+            "GPU: measured-boot gate in pinned node image; no GPU report is served".to_string(),
+        );
         None
     } else {
         Some(VerificationFailure::incomplete(
@@ -7054,7 +7077,8 @@ mod tests {
     #[test]
     fn near_tinfoil_gateway_capture_does_not_fail_the_channel_gate() {
         let capture = crate::tls::TlsLeafCapture {
-            leaf_der: include_bytes!("../../attestation-providers/tests/fixtures/tls/a.cert.der").to_vec(),
+            leaf_der: include_bytes!("../../attestation-providers/tests/fixtures/tls/a.cert.der")
+                .to_vec(),
             endpoint: crate::tls::TlsEndpoint {
                 host: "cloud-api.near.ai".to_string(),
                 port: 443,
@@ -7255,19 +7279,19 @@ mod tests {
         let verification = crate::venice::NearModelVerification {
             candidates: vec![
                 near_candidate_outcome(0, Ok(near_candidate_dstack())),
-                near_candidate_outcome(1, Err(VerifyError::Network {
-                    reason: "HTTP 503".to_string()
-                })),
+                near_candidate_outcome(
+                    1,
+                    Err(VerifyError::Network {
+                        reason: "HTTP 503".to_string(),
+                    }),
+                ),
             ],
             gateway: None,
         };
         let output = near_check_output(verification);
         assert_eq!(output.status, "unreachable", "{:?}", output.error);
         let error = output.error.as_deref().unwrap();
-        assert!(
-            error.contains("candidate 1 (instance inst-1)"),
-            "{error}"
-        );
+        assert!(error.contains("candidate 1 (instance inst-1)"), "{error}");
         assert!(error.contains("HTTP 503"), "{error}");
 
         let mut failed = near_candidate_dstack();
@@ -7282,19 +7306,19 @@ mod tests {
         let output = near_check_output(verification);
         assert_eq!(output.status, "failed", "{:?}", output.error);
         let error = output.error.as_deref().unwrap();
-        assert!(
-            error.contains("candidate 1 (instance inst-1)"),
-            "{error}"
-        );
+        assert!(error.contains("candidate 1 (instance inst-1)"), "{error}");
         assert!(error.contains("Report-data signer binding"), "{error}");
         assert!(output.tdx.is_some());
         assert_eq!(output.report_data_binds_signer, Some(false));
 
         let verification = crate::venice::NearModelVerification {
             candidates: vec![
-                near_candidate_outcome(0, Err(VerifyError::Decode {
-                    reason: "Quote too short".to_string()
-                })),
+                near_candidate_outcome(
+                    0,
+                    Err(VerifyError::Decode {
+                        reason: "Quote too short".to_string(),
+                    }),
+                ),
                 near_candidate_outcome(1, Ok(near_candidate_dstack())),
             ],
             gateway: None,
@@ -7302,11 +7326,7 @@ mod tests {
         let output = near_check_output(verification);
         assert_eq!(output.status, "failed", "{:?}", output.error);
         assert!(
-            output
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("candidate 0"),
+            output.error.as_deref().unwrap().contains("candidate 0"),
             "{:?}",
             output.error
         );
@@ -7321,18 +7341,17 @@ mod tests {
             }
         };
 
-        let output = near_check_output(verification(
-            crate::venice::NearGatewayVerification {
-                quote_verified: Some(false),
-                rejection_reason: Some(
-                    "the gateway TDX quote failed appraisal: rejected".to_string(),
-                ),
-                ..Default::default()
-            },
-        ));
+        let output = near_check_output(verification(crate::venice::NearGatewayVerification {
+            quote_verified: Some(false),
+            rejection_reason: Some("the gateway TDX quote failed appraisal: rejected".to_string()),
+            ..Default::default()
+        }));
         assert_eq!(output.status, "failed", "{:?}", output.error);
         let error = output.error.as_deref().unwrap();
-        assert!(error.contains("NEAR gateway verification failed"), "{error}");
+        assert!(
+            error.contains("NEAR gateway verification failed"),
+            "{error}"
+        );
         assert!(
             error.contains("gateway TDX quote failed appraisal"),
             "{error}"
@@ -7341,13 +7360,11 @@ mod tests {
         assert_eq!(output.gateway_tls_bound, None);
         assert!(output.tls_matches.is_none());
 
-        let output = near_check_output(verification(
-            crate::venice::NearGatewayVerification {
-                quote_verified: Some(true),
-                tls_bound: Some(false),
-                ..Default::default()
-            },
-        ));
+        let output = near_check_output(verification(crate::venice::NearGatewayVerification {
+            quote_verified: Some(true),
+            tls_bound: Some(false),
+            ..Default::default()
+        }));
         assert_eq!(output.status, "failed", "{:?}", output.error);
         assert!(output.gateway_tls_bound == Some(false));
         assert!(
@@ -7360,27 +7377,23 @@ mod tests {
             output.error
         );
 
-        let output = near_check_output(verification(
-            crate::venice::NearGatewayVerification {
-                tls_bound: Some(false),
-                ..Default::default()
-            },
-        ));
+        let output = near_check_output(verification(crate::venice::NearGatewayVerification {
+            tls_bound: Some(false),
+            ..Default::default()
+        }));
         assert_eq!(output.status, "failed", "{:?}", output.error);
         assert!(output.gateway_quote_verified.is_none());
 
-        let output = near_check_output(verification(
-            crate::venice::NearGatewayVerification {
-                quote_verified: Some(true),
-                tls_bound: None,
-                not_evaluated_reason: Some(
-                    "the NEAR gateway TLS binding was not evaluated: no TLS leaf \
+        let output = near_check_output(verification(crate::venice::NearGatewayVerification {
+            quote_verified: Some(true),
+            tls_bound: None,
+            not_evaluated_reason: Some(
+                "the NEAR gateway TLS binding was not evaluated: no TLS leaf \
                      was captured on the connection that returned the report"
-                        .to_string(),
-                ),
-                ..Default::default()
-            },
-        ));
+                    .to_string(),
+            ),
+            ..Default::default()
+        }));
         assert_eq!(output.status, "partial", "{:?}", output.error);
         assert!(
             output
@@ -7415,13 +7428,11 @@ mod tests {
         );
         assert_eq!(tier.as_deref(), Some("app-e2ee"));
 
-        let output = near_check_output(verification(
-            crate::venice::NearGatewayVerification {
-                quote_verified: Some(false),
-                rejection_reason: Some("rejected".to_string()),
-                ..Default::default()
-            },
-        ));
+        let output = near_check_output(verification(crate::venice::NearGatewayVerification {
+            quote_verified: Some(false),
+            rejection_reason: Some("rejected".to_string()),
+            ..Default::default()
+        }));
         let tier = classify_trust_tier(
             "near",
             None,
@@ -7434,12 +7445,25 @@ mod tests {
 
     #[test]
     fn redpill_catalog_keeps_every_model_flagged_as_tee() {
-        let kept = |id: &str, row: serde_json::Value| is_confidential_catalog_model("redpill", id, &row);
-        assert!(kept("deepseek/deepseek-v4.1-flash-1214", serde_json::json!({ "is_tee": true })));
-        assert!(kept("qwen/qwen3.8-27b", serde_json::json!({ "gpu_tee": true })));
+        let kept =
+            |id: &str, row: serde_json::Value| is_confidential_catalog_model("redpill", id, &row);
+        assert!(kept(
+            "deepseek/deepseek-v4.1-flash-1214",
+            serde_json::json!({ "is_tee": true })
+        ));
+        assert!(kept(
+            "qwen/qwen3.8-27b",
+            serde_json::json!({ "gpu_tee": true })
+        ));
         assert!(kept("phala/glm-5.3-uncensored", serde_json::json!({})));
-        assert!(!kept("openai/some-model", serde_json::json!({ "is_tee": false })));
-        assert!(!kept("openai/some-model", serde_json::json!({ "is_tee": "true" })));
+        assert!(!kept(
+            "openai/some-model",
+            serde_json::json!({ "is_tee": false })
+        ));
+        assert!(!kept(
+            "openai/some-model",
+            serde_json::json!({ "is_tee": "true" })
+        ));
     }
 
     #[test]
@@ -7480,7 +7504,7 @@ mod tests {
                 tls_endpoint: None,
                 compose_images: None,
                 compose_images_provenance: None,
-            compose_files: None,
+                compose_files: None,
                 signing_public_key: None,
                 extra_incomplete_reasons: vec![
                     reason.to_string(),
@@ -7502,15 +7526,12 @@ mod tests {
         assert_eq!(output.status, "partial", "{:?}", output.error);
         let error = output.error.as_deref().unwrap();
         assert!(error.contains("Evidence incomplete"), "{error}");
-        assert!(
-            error.contains("workload were not verified"),
-            "{error}"
-        );
+        assert!(error.contains("workload were not verified"), "{error}");
         assert!(
             error.contains("can neither match nor mismatch it"),
             "{error}"
         );
-        assert!(matches!(output.hardware_evaluation, None));
+        assert!(output.hardware_evaluation.is_none());
         let gates = derive_verification_gates(&target, &output);
         assert!(matches!(gates.hardware.state, GateState::Verified));
         assert!(matches!(gates.tcb.state, GateState::Verified));
@@ -8094,7 +8115,7 @@ mod tests {
             tls_fingerprint: None,
             tls_matches: None,
             tls_endpoint: None,
-                        gateway_quote_verified: None,
+            gateway_quote_verified: None,
             gateway_tls_bound: None,
             version: None,
             last_deploy_tag: None,
@@ -8703,13 +8724,20 @@ mod tests {
         assert!(workload.contains("directly attested replica"));
         assert!(workload.contains("`tinfoil-inference/gpt-oss-120b`"));
         assert!(!workload.contains("was not observed"));
-        let source = gates.source_provenance.detail.as_deref().unwrap_or_default();
+        let source = gates
+            .source_provenance
+            .detail
+            .as_deref()
+            .unwrap_or_default();
         assert!(source.contains("signed by Tinfoil's config registry, not by a CI build"));
 
         let reference = derive_workload_reference(&target, &out).unwrap();
         assert_eq!(reference.basis, "router-pinned-replica");
         assert_eq!(
-            reference.components.get("model_project").map(String::as_str),
+            reference
+                .components
+                .get("model_project")
+                .map(String::as_str),
             Some("tinfoil-inference/gpt-oss-120b")
         );
         let mut other = router_model_output();
@@ -8732,15 +8760,24 @@ mod tests {
         let mut admission = replica_router_admission();
         if let Some(replica) = admission.replica.as_mut() {
             replica.container_provenance[0].identity = None;
-            replica.container_provenance[0].error = Some("registry manifest unavailable".to_string());
+            replica.container_provenance[0].error =
+                Some("registry manifest unavailable".to_string());
         }
         out.delegated_admission = Some(admission.clone());
 
         let gates = derive_verification_gates(&target, &out);
         assert!(matches!(gates.workload.state, GateState::Verified));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
-        let detail = gates.source_provenance.detail.as_deref().unwrap_or_default();
-        assert!(detail.starts_with("This check verified the replica's workload but not build provenance"));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
+        let detail = gates
+            .source_provenance
+            .detail
+            .as_deref()
+            .unwrap_or_default();
+        assert!(detail
+            .starts_with("This check verified the replica's workload but not build provenance"));
         assert!(detail.contains("registry manifest unavailable"));
 
         let result = {
@@ -8759,7 +8796,11 @@ mod tests {
         let (status, error) =
             tinfoil_route_status_with_admission(&result, Some("example/repo"), credited);
         assert_eq!(status, "partial");
-        assert!(error.is_some_and(|e| e.contains("Source provenance not verified for the attested replica")));
+        assert!(
+            error.is_some_and(
+                |e| e.contains("Source provenance not verified for the attested replica")
+            )
+        );
     }
 
     #[test]
@@ -8774,7 +8815,10 @@ mod tests {
 
         let gates = derive_verification_gates_with_policy(&target, &out, &flag_off);
         assert!(matches!(gates.workload.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
         assert!(derive_workload_reference_with_policy(&target, &out, &flag_off).is_none());
 
         let result = {
@@ -8891,10 +8935,7 @@ mod tests {
             &Policy::default(),
             result.admission.as_ref(),
             result.router.images_verified,
-            quote_policy_rejection(
-                result.router.tdx.as_ref(),
-                result.router.snp.as_ref(),
-            ),
+            quote_policy_rejection(result.router.tdx.as_ref(), result.router.snp.as_ref()),
             true,
         );
         assert!(!credited);
@@ -8945,7 +8986,10 @@ mod tests {
 
         let gates = derive_verification_gates(&target, &out);
         assert!(matches!(gates.workload.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
         assert!(derive_workload_reference(&target, &out).is_none());
 
         let result = {
@@ -8979,7 +9023,10 @@ mod tests {
         ));
         let gates = derive_verification_gates(&target, &out);
         assert!(matches!(gates.workload.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
         assert!(derive_workload_reference(&target, &out).is_none());
         let result = {
             let mut r = tinfoil_route_with_verified_router();
@@ -9006,7 +9053,10 @@ mod tests {
         let out = router_model_output();
         let gates = derive_verification_gates(&target, &out);
         assert!(matches!(gates.workload.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
         assert!(derive_workload_reference(&target, &out).is_none());
     }
 
@@ -9039,7 +9089,10 @@ mod tests {
         out.router_tls_live = Some(false);
         let gates = derive_verification_gates(&target, &out);
         assert!(matches!(gates.workload.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
         assert!(derive_workload_reference(&target, &out).is_none());
         out.router_tls_live = None;
         let gates = derive_verification_gates(&target, &out);
@@ -9178,8 +9231,7 @@ mod tests {
             let gates = derive_verification_gates(&tinfoil, &out);
             assert!(!matches!(gates.tcb.state, GateState::Verified));
         }
-        let (status, _) =
-            ppq_status_with_admission(&ppq_result(replica_router_admission()), false);
+        let (status, _) = ppq_status_with_admission(&ppq_result(replica_router_admission()), false);
         assert_eq!(status, "partial");
     }
 
@@ -9629,7 +9681,10 @@ mod tests {
         assert_eq!(output.status, "verified");
         assert!(matches!(gates.route.state, GateState::Verified));
         assert_eq!(
-            output.route.as_ref().and_then(|route| route.route_binding_basis.as_deref()),
+            output
+                .route
+                .as_ref()
+                .and_then(|route| route.route_binding_basis.as_deref()),
             None
         );
     }
@@ -9876,7 +9931,9 @@ mod tests {
             module_id: "maple".to_string(),
             digest: "SHA384".to_string(),
             timestamp: 1,
-            pcrs: (0..=2).map(|index| (index, format!("{index}a").repeat(48))).collect(),
+            pcrs: (0..=2)
+                .map(|index| (index, format!("{index}a").repeat(48)))
+                .collect(),
             cert_chain_verified: true,
             signature_verified: true,
             nonce_verified: true,
@@ -9898,7 +9955,9 @@ mod tests {
                 module_id: "maple".to_string(),
                 digest: "SHA384".to_string(),
                 timestamp: 1,
-                pcrs: (0..=2).map(|index| (index, format!("{index}a").repeat(48))).collect(),
+                pcrs: (0..=2)
+                    .map(|index| (index, format!("{index}a").repeat(48)))
+                    .collect(),
                 cert_chain_verified: true,
                 signature_verified: true,
                 nonce_verified: true,
@@ -9991,7 +10050,10 @@ mod tests {
         pins.route_token_verified = Some(true);
         pins.route_token_operator_key_sha256 = Some("ab".repeat(32));
         let failures = confidentialai_failures(&[], &mut pins);
-        assert_eq!(status_from_failures(failures), ("verified".to_string(), None));
+        assert_eq!(
+            status_from_failures(failures),
+            ("verified".to_string(), None)
+        );
         let gates = derive_verification_gates(
             &target,
             &CheckOutput {
@@ -10052,7 +10114,8 @@ mod tests {
         target.check_type = "confidentialai".to_string();
         let mut pins = c8s_pins(true, true);
         pins.live_allowlist_matches_release = Some(false);
-        pins.release_search_error = Some("Network error: c8s-release-bundle fetch failed".to_string());
+        pins.release_search_error =
+            Some("Network error: c8s-release-bundle fetch failed".to_string());
         pins.release_search_error_is_transient = Some(true);
         let gates = derive_verification_gates(
             &target,
@@ -10062,7 +10125,10 @@ mod tests {
             },
         );
         assert!(matches!(gates.workload.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
     }
 
     #[test]
@@ -10126,12 +10192,18 @@ mod tests {
         );
         assert!(matches!(gates.workload.state, GateState::NotProven));
         assert!(matches!(gates.route.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
 
         let gates = derive_verification_gates(&target, &CheckOutput::ok("unreachable"));
         assert!(matches!(gates.workload.state, GateState::NotProven));
         assert!(matches!(gates.route.state, GateState::NotProven));
-        assert!(matches!(gates.source_provenance.state, GateState::NotProven));
+        assert!(matches!(
+            gates.source_provenance.state,
+            GateState::NotProven
+        ));
     }
 
     #[test]
@@ -10186,9 +10258,8 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].disposition, FailureDisposition::Incomplete);
 
-        pins.live_allowlist_error = Some(
-            "live allowlist served with non-JSON Content-Type \"text/html\"".to_string(),
-        );
+        pins.live_allowlist_error =
+            Some("live allowlist served with non-JSON Content-Type \"text/html\"".to_string());
         let failures = confidentialai_live_allowlist_failures(&pins);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].disposition, FailureDisposition::Incomplete);
@@ -10201,9 +10272,9 @@ mod tests {
         let failures = confidentialai_live_allowlist_failures(&pins);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].disposition, FailureDisposition::Incomplete);
-        assert!(failures[0]
-            .message
-            .starts_with("this verifier did not compare the live allowlist with the signed v0.16.9 release"));
+        assert!(failures[0].message.starts_with(
+            "this verifier did not compare the live allowlist with the signed v0.16.9 release"
+        ));
     }
 
     fn c8s_v2_pins() -> crate::c8s::C8sReleasePins {
@@ -10234,11 +10305,9 @@ mod tests {
             },
         );
         assert!(matches!(gates.workload.state, GateState::Verified));
-        assert!(gates
-            .workload
-            .detail
-            .as_deref()
-            .is_some_and(|d| d.contains("v0.23.7") && d.contains("The live allowlist names that bundle")));
+        assert!(gates.workload.detail.as_deref().is_some_and(
+            |d| d.contains("v0.23.7") && d.contains("The live allowlist names that bundle")
+        ));
     }
 
     #[test]
@@ -10256,9 +10325,16 @@ mod tests {
         let failures = confidentialai_live_allowlist_failures(&pins);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].disposition, FailureDisposition::Critical);
-        assert!(failures[0].message.contains("names the Cosign-verified v0.23.7 release bundle but does not match it"));
-        assert!(failures[0].message.contains("sha256:00, which the bundle does not name and its components differ"));
-        assert!(!failures[0].message.contains(';'), "one reason, no reason separator");
+        assert!(failures[0]
+            .message
+            .contains("names the Cosign-verified v0.23.7 release bundle but does not match it"));
+        assert!(failures[0]
+            .message
+            .contains("sha256:00, which the bundle does not name and its components differ"));
+        assert!(
+            !failures[0].message.contains(';'),
+            "one reason, no reason separator"
+        );
         let gates = derive_verification_gates(
             &target,
             &CheckOutput {
@@ -10267,11 +10343,9 @@ mod tests {
             },
         );
         assert!(matches!(gates.workload.state, GateState::Failed));
-        assert!(gates
-            .workload
-            .detail
-            .as_deref()
-            .is_some_and(|d| d.contains("names the signed v0.23.7 release bundle but does not match it")));
+        assert!(gates.workload.detail.as_deref().is_some_and(
+            |d| d.contains("names the signed v0.23.7 release bundle but does not match it")
+        ));
     }
 
     #[test]
@@ -10281,7 +10355,8 @@ mod tests {
         let mut pins = c8s_v2_pins();
         pins.live_allowlist_names_release = Some(true);
         pins.live_allowlist_compare_error = Some(
-            "it could not fetch the C8s v0.137.4 component-set-tdx.json the bundle pins (HTTP 503)".to_string(),
+            "it could not fetch the C8s v0.137.4 component-set-tdx.json the bundle pins (HTTP 503)"
+                .to_string(),
         );
         let failures = confidentialai_live_allowlist_failures(&pins);
         assert_eq!(failures.len(), 1);
@@ -10372,29 +10447,56 @@ mod tests {
             ..maple_evidence_fixture(pinned, Some(maple_session_fixture(true, true)))
         };
         let gates = |evidence: crate::maple::MapleEvidence| {
-            let result = CheckOutput { maple: Some(evidence), ..CheckOutput::ok("partial") };
+            let result = CheckOutput {
+                maple: Some(evidence),
+                ..CheckOutput::ok("partial")
+            };
             derive_verification_gates(&target, &result)
         };
-        assert_eq!(status_from_failures(maple_failure_reasons(&evidence(true))).0, "verified");
+        assert_eq!(
+            status_from_failures(maple_failure_reasons(&evidence(true))).0,
+            "verified"
+        );
         let credited = gates(evidence(true));
         assert!(matches!(credited.workload.state, GateState::Verified));
-        assert!(matches!(credited.source_provenance.state, GateState::Verified));
-        assert!(credited.workload.detail.unwrap().contains("not hosted by GitHub"));
+        assert!(matches!(
+            credited.source_provenance.state,
+            GateState::Verified
+        ));
+        assert!(credited
+            .workload
+            .detail
+            .unwrap()
+            .contains("not hosted by GitHub"));
 
         let unpinned = gates(evidence(false));
         assert!(!matches!(unpinned.workload.state, GateState::Verified));
-        assert!(!matches!(unpinned.source_provenance.state, GateState::Verified));
+        assert!(!matches!(
+            unpinned.source_provenance.state,
+            GateState::Verified
+        ));
 
         let mut forged = evidence(true);
         forged.document.signature_verified = false;
         let forged = gates(forged);
         assert!(!matches!(forged.workload.state, GateState::Verified));
-        assert!(!matches!(forged.source_provenance.state, GateState::Verified));
+        assert!(!matches!(
+            forged.source_provenance.state,
+            GateState::Verified
+        ));
 
         let mut forged_session = evidence(true);
-        forged_session.session.as_mut().unwrap().attestation.signature_verified = false;
+        forged_session
+            .session
+            .as_mut()
+            .unwrap()
+            .attestation
+            .signature_verified = false;
         assert!(!forged_session.session_verified());
-        assert_eq!(status_from_failures(maple_failure_reasons(&forged_session)).0, "failed");
+        assert_eq!(
+            status_from_failures(maple_failure_reasons(&forged_session)).0,
+            "failed"
+        );
     }
 
     #[test]
@@ -10405,12 +10507,24 @@ mod tests {
             assert!(evidence.session_verified());
             evidence.document.pcrs.insert(index, "ff".repeat(48));
             assert!(!evidence.session_verified());
-            assert_eq!(status_from_failures(maple_failure_reasons(&evidence)).0, "failed");
+            assert_eq!(
+                status_from_failures(maple_failure_reasons(&evidence)).0,
+                "failed"
+            );
             assert_eq!(evidence.session_binding(), Some(false));
             evidence.document.pcrs.remove(&index);
-            evidence.session.as_mut().unwrap().attestation.pcrs.remove(&index);
+            evidence
+                .session
+                .as_mut()
+                .unwrap()
+                .attestation
+                .pcrs
+                .remove(&index);
             assert_eq!(evidence.session_binding(), None);
-            assert_eq!(status_from_failures(maple_failure_reasons(&evidence)).0, "partial");
+            assert_eq!(
+                status_from_failures(maple_failure_reasons(&evidence)).0,
+                "partial"
+            );
         }
     }
 
@@ -10701,7 +10815,10 @@ mod tests {
 
         assert_eq!(status, "partial");
         let error = error.unwrap();
-        assert!(error.contains("binds the chute's declared image digest"), "{error}");
+        assert!(
+            error.contains("binds the chute's declared image digest"),
+            "{error}"
+        );
         assert!(!error.contains("not cryptographically bound"), "{error}");
     }
 
@@ -10754,7 +10871,9 @@ mod tests {
             true,
             true,
             Some(true),
-            Some(&vec![format!("registry.chutes.ai/chutes/sglang@{declared}")]),
+            Some(&vec![format!(
+                "registry.chutes.ai/chutes/sglang@{declared}"
+            )]),
             Some(ChutesBoundWorkloadCheck {
                 bound: &workload,
                 chute_id: "chute-1",
@@ -10764,7 +10883,10 @@ mod tests {
         ));
         assert_eq!(status, "failed");
         assert!(error.is_some_and(|error| error.contains("config-1") && error.contains("config-2")));
-        let result = CheckOutput { quoted_workload_mismatch: true, ..CheckOutput::ok("failed") };
+        let result = CheckOutput {
+            quoted_workload_mismatch: true,
+            ..CheckOutput::ok("failed")
+        };
         let gates = derive_verification_gates(&test_target("chutes", "chutes-m"), &result);
         assert!(matches!(gates.workload.state, GateState::Failed));
     }
@@ -10773,7 +10895,10 @@ mod tests {
     fn chutes_channel_needs_a_reviewed_vm_image_that_named_its_caller() {
         let policy = crate::policy::ChutesPolicy::default();
         let named = ChutesQuoteBoundEvidence {
-            workload: Some(bound_workload("chute-1", &format!("sha256:{}", "11".repeat(32)))),
+            workload: Some(bound_workload(
+                "chute-1",
+                &format!("sha256:{}", "11".repeat(32)),
+            )),
             gpu_evidence_raw: Some("[]".to_string()),
             nvswitch_evidence_raw: Some("[]".to_string()),
         };
@@ -11019,10 +11144,8 @@ mod tests {
         let (status, error) = status_from_failures(failures);
 
         assert_eq!(status, "partial");
-        assert!(error
-            .as_deref()
-            .is_some_and(|message| message
-                .contains("PPQ-served router attestation does not match the live router key")));
+        assert!(error.as_deref().is_some_and(|message| message
+            .contains("PPQ-served router attestation does not match the live router key")));
     }
 
     #[test]
@@ -11600,8 +11723,8 @@ mod tests {
             .as_mut()
             .unwrap()
             .manifest_release_sha256 = Some("aa".repeat(32));
-        let with_tag = derive_workload_reference(&target, &result)
-            .expect("the bound reference is recorded");
+        let with_tag =
+            derive_workload_reference(&target, &result).expect("the bound reference is recorded");
         assert_eq!(with_tag.digest, without_tag);
         assert!(with_tag.components.contains_key("manifest_release_tag"));
     }
@@ -11931,7 +12054,13 @@ mod tests {
         assert_eq!(with.status, without.status);
         assert_eq!(with.error, without.error);
         assert_eq!(
-            classify_trust_tier(&target.check_type, Some(true), None, &gates_with, &with.status),
+            classify_trust_tier(
+                &target.check_type,
+                Some(true),
+                None,
+                &gates_with,
+                &with.status
+            ),
             classify_trust_tier(
                 &target.check_type,
                 Some(true),
@@ -11958,8 +12087,8 @@ mod tests {
         let with = output(Some(behind_baseline));
         let without = output(None);
         assert_eq!(
-            serde_json::to_value(&derive_verification_gates(&target, &with)).unwrap(),
-            serde_json::to_value(&derive_verification_gates(&target, &without)).unwrap()
+            serde_json::to_value(derive_verification_gates(&target, &with)).unwrap(),
+            serde_json::to_value(derive_verification_gates(&target, &without)).unwrap()
         );
         assert!(matches!(
             derive_verification_gates(&target, &with).tcb.state,
@@ -12021,13 +12150,12 @@ mod tests {
         let hang_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let hang_addr = hang_listener.local_addr().unwrap();
         std::thread::spawn(move || {
-            for stream in hang_listener.incoming().take(4) {
-                if let Ok(mut s) = stream {
-                    let mut buf = [0u8; 4096];
-                    let _ = s.read(&mut buf);
-                    std::thread::sleep(std::time::Duration::from_secs(30));
-                    let _ = s.flush();
-                }
+            for stream in hang_listener.incoming().take(4).flatten() {
+                let mut s = stream;
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                let _ = s.flush();
             }
         });
 
@@ -12180,11 +12308,7 @@ mod tests {
     }
     fn chutes_evidence_test_server(
         respond: impl Fn(&mut std::net::TcpStream) + Send + 'static,
-    ) -> (
-        String,
-        Arc<Mutex<Vec<String>>>,
-        std::thread::JoinHandle<()>,
-    ) {
+    ) -> (String, Arc<Mutex<Vec<String>>>, std::thread::JoinHandle<()>) {
         use std::io::Read as _;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -12232,15 +12356,14 @@ mod tests {
         )
         .await;
         match result {
-            Err((
-                attempts,
-                _url,
-                ChutesEvidenceFetchError::Transport { retryable, .. },
-            )) => {
+            Err((attempts, _url, ChutesEvidenceFetchError::Transport { retryable, .. })) => {
                 assert_eq!(attempts, 1);
                 assert!(!retryable, "a timeout must not be retried");
             }
-            other => panic!("expected a transport timeout, got success = {}", other.is_ok()),
+            other => panic!(
+                "expected a transport timeout, got success = {}",
+                other.is_ok()
+            ),
         }
         assert_eq!(paths.lock().unwrap().len(), 1, "timeouts are never retried");
     }
@@ -12296,10 +12419,14 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err((2, _, ChutesEvidenceFetchError::Transport {
-                    retryable: true,
-                    ..
-                }))
+                Err((
+                    2,
+                    _,
+                    ChutesEvidenceFetchError::Transport {
+                        retryable: true,
+                        ..
+                    }
+                ))
             ),
             "a refused connect must be retried once, then fail retryable"
         );
@@ -12388,10 +12515,14 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err((2, _, ChutesEvidenceFetchError::Transport {
-                    retryable: true,
-                    ..
-                }))
+                Err((
+                    2,
+                    _,
+                    ChutesEvidenceFetchError::Transport {
+                        retryable: true,
+                        ..
+                    }
+                ))
             ),
             "a second retryable connect error must fail after exactly two attempts"
         );
@@ -12428,7 +12559,11 @@ mod tests {
             ),
             "a 404 must surface as an HTTP error after exactly one attempt"
         );
-        assert_eq!(paths.lock().unwrap().len(), 1, "4xx responses are never retried");
+        assert_eq!(
+            paths.lock().unwrap().len(),
+            1,
+            "4xx responses are never retried"
+        );
     }
     #[tokio::test]
     async fn chutes_evidence_fetch_fails_whole_unparsable_body() {
@@ -12494,7 +12629,6 @@ mod tests {
         }
         assert_eq!(paths.lock().unwrap().len(), 1);
     }
-
 
     fn provenance_image(
         image: &str,
@@ -12642,7 +12776,10 @@ mod tests {
         let detail = gates.source_provenance.detail.unwrap();
         assert!(detail.contains("dcgm-exporter"), "{detail}");
         assert!(detail.contains("privacy-filter"), "{detail}");
-        assert!(detail.contains("1 image by signed provenance, 0 by reviewed digest"), "{detail}");
+        assert!(
+            detail.contains("1 image by signed provenance, 0 by reviewed digest"),
+            "{detail}"
+        );
     }
 
     #[test]

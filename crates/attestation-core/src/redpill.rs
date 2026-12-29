@@ -27,7 +27,9 @@ pub fn verify_signature(value: &Value, public_key: &[u8], signature: &[u8]) -> R
 }
 
 fn field<'a>(value: &'a Value, path: &str) -> Result<&'a str> {
-    value.pointer(path).and_then(Value::as_str)
+    value
+        .pointer(path)
+        .and_then(Value::as_str)
         .ok_or_else(|| redpill_invalid(&format!("missing {path}")))
 }
 
@@ -49,10 +51,16 @@ pub fn replay_event_log(event_log: &str, quoted_rtmr3: &str) -> Result<DstackEve
     let mut mr_kms = None;
     let mut key_provider = None;
     for event in events {
-        let imr = event.get("imr").and_then(Value::as_u64)
+        let imr = event
+            .get("imr")
+            .and_then(Value::as_u64)
             .ok_or_else(|| redpill_invalid("invalid event IMR"))?;
-        if imr != 3 { continue; }
-        let event_type = event.get("event_type").and_then(Value::as_u64)
+        if imr != 3 {
+            continue;
+        }
+        let event_type = event
+            .get("event_type")
+            .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(|| redpill_invalid("invalid event type"))?;
         let name = field(&event, "/event")?;
@@ -66,7 +74,10 @@ pub fn replay_event_log(event_log: &str, quoted_rtmr3: &str) -> Result<DstackEve
         hasher.update(&payload);
         let digest = hasher.finalize();
         let supplied = field(&event, "/digest")?;
-        if !supplied.is_empty() && hex_decode(supplied).map_err(|_| redpill_invalid("invalid hex"))? != digest.as_slice() {
+        if !supplied.is_empty()
+            && hex_decode(supplied).map_err(|_| redpill_invalid("invalid hex"))?
+                != digest.as_slice()
+        {
             return Err(redpill_invalid("event digest mismatch"));
         }
         let mut extend = Sha384::new();
@@ -99,7 +110,9 @@ pub fn replay_event_log(event_log: &str, quoted_rtmr3: &str) -> Result<DstackEve
     let key_provider = key_provider.ok_or_else(|| redpill_invalid("missing key-provider"))?;
     let app = app_id.clone().unwrap_or_default();
     Ok(DstackEventIdentity {
-        identity: format!("compose:{compose_hash}:app:{app}:kms:{mr_kms}:key_provider:{key_provider}"),
+        identity: format!(
+            "compose:{compose_hash}:app:{app}:kms:{mr_kms}:key_provider:{key_provider}"
+        ),
         compose_hash,
         app_id,
         mr_kms,
@@ -117,17 +130,27 @@ pub fn check_mr_config_id(mr_config_id: &str, compose_hash_hex: &str) -> Result<
     match &mr_config_id[..2] {
         "01" => {
             if mr_config_id != format!("01{compose_hash_hex}{}", "0".repeat(30)) {
-                return Err(redpill_invalid("quote MRCONFIGID does not bind the replayed compose-hash"));
+                return Err(redpill_invalid(
+                    "quote MRCONFIGID does not bind the replayed compose-hash",
+                ));
             }
             Ok(())
         }
         "02" | "03" if mr_config_id[66..].bytes().all(|b| b == b'0') => Ok(()),
-        "02" | "03" => Err(redpill_invalid("quote MRCONFIGID has non-zero padding after its digest")),
+        "02" | "03" => Err(redpill_invalid(
+            "quote MRCONFIGID has non-zero padding after its digest",
+        )),
         "00" if mr_config_id.bytes().all(|b| b == b'0') => Ok(()),
-        version => Err(redpill_invalid(&format!("quote MRCONFIGID has unsupported dstack layout version 0x{version}"))),
+        version => Err(redpill_invalid(&format!(
+            "quote MRCONFIGID has unsupported dstack layout version 0x{version}"
+        ))),
     }
 }
 
 pub fn app_compose_matches_replay(app_compose: &str, replayed_compose_hash: &str) -> bool {
-    Sha256::digest(app_compose.as_bytes()).as_slice() == hex_decode(replayed_compose_hash).ok().as_deref().unwrap_or(&[])
+    Sha256::digest(app_compose.as_bytes()).as_slice()
+        == hex_decode(replayed_compose_hash)
+            .ok()
+            .as_deref()
+            .unwrap_or(&[])
 }

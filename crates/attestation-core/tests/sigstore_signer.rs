@@ -38,7 +38,10 @@ fn good_signer() -> Signer {
 
 #[test]
 fn sigstore_accepts_a_signer_that_names_issuer_and_repository() {
-    assert_eq!(appraise_signer(&good_signer(), &policy()), Vec::<Finding>::new());
+    assert_eq!(
+        appraise_signer(&good_signer(), &policy()),
+        Vec::<Finding>::new()
+    );
 }
 
 #[test]

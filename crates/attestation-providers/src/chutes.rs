@@ -65,7 +65,9 @@ impl ChutesQuoteBoundEvidence {
 
     pub fn binds(&self, tdx: &TdxVerificationResult, nonce_hex: &str, e2e_pubkey: &str) -> bool {
         self.expected_report_data(nonce_hex, e2e_pubkey)
-            .is_some_and(|expected| tdx.report_data.get(..expected.len()) == Some(expected.as_str()))
+            .is_some_and(|expected| {
+                tdx.report_data.get(..expected.len()) == Some(expected.as_str())
+            })
     }
 
     /// Why a quote that covers an E2E key does not show that the key lives in the VM. A caller
@@ -76,7 +78,10 @@ impl ChutesQuoteBoundEvidence {
         policy: &ChutesPolicy,
     ) -> Option<String> {
         // Without the NVSwitch string the older layout applies, which covers no workload.
-        let workload = self.workload.as_ref().filter(|_| self.nvswitch_evidence_raw.is_some());
+        let workload = self
+            .workload
+            .as_ref()
+            .filter(|_| self.nvswitch_evidence_raw.is_some());
         match (policy.workload_vm_image(tdx), workload) {
             (Some(_), Some(_)) => None,
             (Some(image), None) => Some(format!(
@@ -119,7 +124,9 @@ fn sek8s_report_data(
 
 /// The nonce Chutes GPU evidence echoes, and all that a quote older than sek8s 1.6.0 binds.
 pub fn chutes_expected_report_data(nonce_hex: &str, e2e_pubkey: &str) -> String {
-    hex::encode(Sha256::digest(format!("{nonce_hex}{e2e_pubkey}").as_bytes()))
+    hex::encode(Sha256::digest(
+        format!("{nonce_hex}{e2e_pubkey}").as_bytes(),
+    ))
 }
 
 #[cfg(test)]
@@ -171,7 +178,10 @@ mod tests {
             &Sha256::digest(b"[{\"gpu\":1}]").into(),
             &Sha256::digest(b"[]").into(),
         ));
-        assert_eq!(bound.expected_report_data(&nonce, pubkey), Some(expected.clone()));
+        assert_eq!(
+            bound.expected_report_data(&nonce, pubkey),
+            Some(expected.clone())
+        );
 
         let tdx = TdxVerificationResult {
             report_data: format!("{expected}{}", "00".repeat(32)),

@@ -113,13 +113,26 @@ mod tests {
     fn registry_slugs_are_unique_and_cover_every_check_type() {
         let mut slugs = std::collections::BTreeSet::new();
         for provider in PROVIDERS {
-            assert!(slugs.insert(provider.slug), "duplicate slug {}", provider.slug);
+            assert!(
+                slugs.insert(provider.slug),
+                "duplicate slug {}",
+                provider.slug
+            );
             assert!(!provider.name.is_empty());
             assert!(!provider.summary.is_empty());
         }
         for slug in [
-            "tinfoil", "venice", "near", "redpill", "chutes", "maple", "privatemode",
-            "nanogpt", "ppq", "confidentialai", "prem",
+            "tinfoil",
+            "venice",
+            "near",
+            "redpill",
+            "chutes",
+            "maple",
+            "privatemode",
+            "nanogpt",
+            "ppq",
+            "confidentialai",
+            "prem",
         ] {
             assert!(provider_info(slug).is_some(), "missing provider {slug}");
         }

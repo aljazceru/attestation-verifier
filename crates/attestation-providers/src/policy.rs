@@ -67,12 +67,14 @@ impl ChutesPolicy {
 }
 
 fn default_chutes_workload_vm_images() -> Vec<ChutesVmImage> {
-    let image = |version: &str, rtmr2: &str, rtmr3: &str| ChutesVmImage {
+    let image = |version: &str, rtmr2: &str, rtmr3: &str| {
+        ChutesVmImage {
         version: version.to_string(),
         mr_td: "261ce538b435e2d0e85fc97e254bc99154c507b7a8e13d59b69f8532384f1d0bfaadfddf3fccc6e0a411203840bbee8d".to_string(),
         rtmr1: "d715721abacf639b21cdbebc48eec7872b0969938c40d542c005a964aa8ed4a1efa7ed88326413c2158a45758ec30c54".to_string(),
         rtmr2: rtmr2.to_string(),
         rtmr3: rtmr3.to_string(),
+    }
     };
     vec![
         image(
@@ -289,9 +291,15 @@ pub struct TdxPolicy {
     pub xfam_allowed: [u8; 8],
 }
 
-fn default_tdattributes_allowed() -> [u8; 8] { [0, 0, 0, 16, 0, 0, 0, 0] }
-fn default_tdattributes_required() -> [u8; 8] { [0, 0, 0, 0x10, 0, 0, 0, 0] }
-fn default_xfam_allowed() -> [u8; 8] { [231, 2, 6, 0, 0, 0, 0, 0] }
+fn default_tdattributes_allowed() -> [u8; 8] {
+    [0, 0, 0, 16, 0, 0, 0, 0]
+}
+fn default_tdattributes_required() -> [u8; 8] {
+    [0, 0, 0, 0x10, 0, 0, 0, 0]
+}
+fn default_xfam_allowed() -> [u8; 8] {
+    [231, 2, 6, 0, 0, 0, 0, 0]
+}
 
 impl Default for TdxPolicy {
     fn default() -> Self {
@@ -550,7 +558,7 @@ mod tests {
             policy
                 .published_snp_levels
                 .iter()
-                .find(|level| level.generation == generation && &level.bulletin == bulletin)
+                .find(|level| level.generation == generation && level.bulletin == bulletin)
                 .map(|level| (level.snp, level.url.as_str()))
         };
         for (generation, number, snp) in [
@@ -620,7 +628,10 @@ mod tests {
             assert!(json.contains(source), "{json}");
         }
         assert!(json.contains("AMD-SB-3037"), "{json}");
-        assert!(json.contains("not enforced by this policy version"), "{json}");
+        assert!(
+            json.contains("not enforced by this policy version"),
+            "{json}"
+        );
     }
 
     #[test]
@@ -716,9 +727,6 @@ mod tests {
     fn credit_router_admission_is_policy_data() {
         assert!(Policy::default().credit_router_admission);
         let json = serde_json::to_string(&Policy::default()).expect("policy serializes");
-        assert!(
-            json.contains("\"credit_router_admission\":true"),
-            "{json}"
-        );
+        assert!(json.contains("\"credit_router_admission\":true"), "{json}");
     }
 }

@@ -61,7 +61,13 @@ pub enum RejectedEvidence {
 
 impl VerifyError {
     pub fn hardware_appraisal(self) -> Self {
-        if self.is_transient() { self } else { Self::HardwareAppraisal { source: Box::new(self) } }
+        if self.is_transient() {
+            self
+        } else {
+            Self::HardwareAppraisal {
+                source: Box::new(self),
+            }
+        }
     }
 
     pub fn rejected_evidence(&self) -> Option<&RejectedEvidence> {
@@ -73,7 +79,9 @@ impl VerifyError {
     }
 
     pub fn is_transient(&self) -> bool {
-        if let Self::HardwareAppraisal { source } = self { return source.is_transient(); }
+        if let Self::HardwareAppraisal { source } = self {
+            return source.is_transient();
+        }
         matches!(
             self,
             VerifyError::Network { .. } | VerifyError::Collateral { .. }

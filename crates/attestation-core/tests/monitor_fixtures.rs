@@ -127,9 +127,18 @@ fn vmsa_expansion_helpers_match_monitor_assertions() {
     assert!(!snp_coordinator::measurement_matches_entry(
         &wrong, &seed_hex, "0080b004", "Genoa"
     ));
-    assert_eq!(snp_coordinator::vcpu_sig_for_product("Milan"), Some(0x00a00f11));
-    assert_eq!(snp_coordinator::vcpu_sig_for_product("Genoa"), Some(0x00a10f10));
-    assert_eq!(snp_coordinator::vcpu_sig_for_product("Turin"), Some(0x00b00f20));
+    assert_eq!(
+        snp_coordinator::vcpu_sig_for_product("Milan"),
+        Some(0x00a00f11)
+    );
+    assert_eq!(
+        snp_coordinator::vcpu_sig_for_product("Genoa"),
+        Some(0x00a10f10)
+    );
+    assert_eq!(
+        snp_coordinator::vcpu_sig_for_product("Turin"),
+        Some(0x00b00f20)
+    );
     assert_eq!(snp_coordinator::vcpu_sig_for_product("Bergamo"), None);
 
     // Both values were computed with IBM's sev-snp-measure for the same inputs.
@@ -322,7 +331,7 @@ fn secret_response_fixture_reproduces_monitor_channel_binding_facts() {
 
     let mut wrong_client_key = client_key.clone();
     wrong_client_key[0] ^= 0xff;
-    let facts = snp_coordinator::authenticate_secret_response(
+    let err = snp_coordinator::authenticate_secret_response(
         &secret,
         &snp_coordinator::SecretAuthenticateInput {
             client_public_key: &wrong_client_key,
@@ -331,8 +340,12 @@ fn secret_response_fixture_reproduces_monitor_channel_binding_facts() {
             now_epoch_ms: not_before + 1_000,
         },
     )
-    .unwrap();
-    assert!(!facts.handshake_signature_verified);
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("secret-service handshake signature is invalid"),
+        "{err}"
+    );
 }
 
 #[test]

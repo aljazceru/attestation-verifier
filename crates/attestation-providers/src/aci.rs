@@ -566,7 +566,8 @@ pub async fn verify_report(
         })?;
     let quote = crate::tdx::decode_quote(quote)?;
     let tdx = crate::tdx::verify_tdx_quote(&quote, None, backend_id, &policy.tdx)
-        .await.map_err(VerifyError::hardware_appraisal)?;
+        .await
+        .map_err(VerifyError::hardware_appraisal)?;
     let expected_quote_report_data =
         format!("{}{}", hex::encode(validated.report_data), "00".repeat(32));
     if !tdx
@@ -597,7 +598,7 @@ pub async fn verify_report(
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util {
     use k256::ecdsa::{signature::Signer, Signature, SigningKey};
-    use sha3::{Digest as _, Keccak256};
+    use sha3::Keccak256;
 
     use super::*;
 

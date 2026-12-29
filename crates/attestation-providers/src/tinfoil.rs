@@ -200,7 +200,10 @@ async fn send_github_request_attempt(
                 let backoff = github_rate_limit_backoff().unwrap_or(delay);
                 if backoff > GITHUB_RATE_LIMIT_MAX_WAIT {
                     return Err(VerifyError::Network {
-                        reason: format!("GitHub API rate limit in effect for {}s", backoff.as_secs()),
+                        reason: format!(
+                            "GitHub API rate limit in effect for {}s",
+                            backoff.as_secs()
+                        ),
                     });
                 }
                 tokio::time::sleep(backoff.max(delay)).await;
@@ -619,10 +622,7 @@ fn attestation_connection_leaf(
             ("host".to_string(), enclave_host.to_string()),
             ("sni".to_string(), sni.clone()),
             ("port".to_string(), port.to_string()),
-            (
-                "connection".to_string(),
-                "attestation response".to_string(),
-            ),
+            ("connection".to_string(), "attestation response".to_string()),
             ("captured_at".to_string(), captured_at.clone()),
         ]),
     );
@@ -641,7 +641,11 @@ fn attestation_connection_leaf(
 fn attested_tls_binding(
     tls_capture: Option<&crate::tls::TlsLeafCapture>,
     report_data: &str,
-) -> (Option<String>, Option<bool>, Option<crate::tls::TlsEndpoint>) {
+) -> (
+    Option<String>,
+    Option<bool>,
+    Option<crate::tls::TlsEndpoint>,
+) {
     match tls_capture {
         Some(capture) => {
             let fp = crate::tls::certificate_public_key_fp(&capture.leaf_der).ok();
@@ -834,7 +838,10 @@ pub fn set_release_list_cache_path(path: impl Into<PathBuf>) {
 }
 
 fn release_list_cache_path() -> Option<PathBuf> {
-    RELEASE_LIST_CACHE_PATH.lock().ok().and_then(|slot| slot.clone())
+    RELEASE_LIST_CACHE_PATH
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
 }
 
 fn load_release_lists(path: &Path) -> ReleaseListFile {
@@ -1267,7 +1274,10 @@ where
 
 #[derive(Debug, PartialEq, Eq)]
 enum ReleaseListFetch {
-    Fresh { tags: Vec<String>, etag: Option<String> },
+    Fresh {
+        tags: Vec<String>,
+        etag: Option<String>,
+    },
     NotModified,
 }
 
@@ -1314,10 +1324,17 @@ async fn fetch_release_list(
         .map_err(|e| VerifyError::Decode {
             reason: e.to_string(),
         })?;
-    crate::evidence::record_http_response("source-provenance-response", url, status, &headers, &body);
-    let releases: serde_json::Value = serde_json::from_slice(&body).map_err(|e| VerifyError::Decode {
-        reason: e.to_string(),
-    })?;
+    crate::evidence::record_http_response(
+        "source-provenance-response",
+        url,
+        status,
+        &headers,
+        &body,
+    );
+    let releases: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| VerifyError::Decode {
+            reason: e.to_string(),
+        })?;
     let etag = headers
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
@@ -1355,7 +1372,9 @@ fn resolve_release_list(
             }),
         },
         Err(VerifyError::Network { reason }) => match retained {
-            Some(entry) if now.saturating_sub(entry.confirmed_at) <= RELEASE_LIST_MAX_STALE_SECS => {
+            Some(entry)
+                if now.saturating_sub(entry.confirmed_at) <= RELEASE_LIST_MAX_STALE_SECS =>
+            {
                 let age_secs = now.saturating_sub(entry.confirmed_at);
                 log::warn!(
                     "[sigstore] GitHub API unavailable ({}); using the release list retained {}s ago",
@@ -1844,9 +1863,8 @@ const TINFOIL_CONFIG_MODELS_URL: &str = "https://api.tinfoil.sh/api/config/model
 const TINFOIL_CONFIG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const TINFOIL_CONFIG_MAX_MODELS: usize = 1000;
 
-static TINFOIL_MODEL_CONFIG_CACHE: OnceLock<
-    Mutex<Option<Result<Vec<TinfoilCatalogModel>, String>>>,
-> = OnceLock::new();
+type TinfoilModelConfigCache = Mutex<Option<Result<Vec<TinfoilCatalogModel>, String>>>;
+static TINFOIL_MODEL_CONFIG_CACHE: OnceLock<TinfoilModelConfigCache> = OnceLock::new();
 
 fn tinfoil_model_config_cache() -> &'static Mutex<Option<Result<Vec<TinfoilCatalogModel>, String>>>
 {
@@ -2052,8 +2070,8 @@ pub async fn verify_model_route(
             _ => (None, None, None, None, Vec::new()),
         };
 
-    let router_bundle_verified = router.sigstore_match == Some(true)
-        && router.sigstore_bundle_verified == Some(true);
+    let router_bundle_verified =
+        router.sigstore_match == Some(true) && router.sigstore_bundle_verified == Some(true);
     let router_commit = router.sigstore_workflow_sha.clone();
     let admission = match verify_router_admission(
         &client,
@@ -2077,7 +2095,9 @@ pub async fn verify_model_route(
                 model,
                 e
             );
-            Some(RouterAdmission::failed(format!("admission_check_error: {e}")))
+            Some(RouterAdmission::failed(format!(
+                "admission_check_error: {e}"
+            )))
         }
     };
 
@@ -2480,9 +2500,14 @@ fn probe_request(
                 .header(CONNECTION, "Upgrade")
                 .header(UPGRADE, "websocket")
                 .header("Sec-WebSocket-Version", "13")
-                .header("Sec-WebSocket-Key", base64::engine::general_purpose::STANDARD.encode(key))
+                .header(
+                    "Sec-WebSocket-Key",
+                    base64::engine::general_purpose::STANDARD.encode(key),
+                )
         }
-        _ => client.post(url.clone()).json(&probe_payload(model, endpoint)),
+        _ => client
+            .post(url.clone())
+            .json(&probe_payload(model, endpoint)),
     })
 }
 
@@ -2608,7 +2633,11 @@ async fn probe_inference_route(
                 .await
                 .unwrap_or_default()
         };
-        let method = if endpoint == "/v1/realtime" { "GET" } else { "POST" };
+        let method = if endpoint == "/v1/realtime" {
+            "GET"
+        } else {
+            "POST"
+        };
         crate::evidence::record_http_response_with_method(
             "provider-inference-probe-response",
             url.as_str(),
@@ -2708,10 +2737,7 @@ impl VerifiedEndorsementFetch {
             "application/vnd.sigstore.bundle+json",
             Some(&self.attestation_url),
             &self.bundle_json,
-            std::collections::BTreeMap::from([(
-                "tag".to_string(),
-                self.endorsements.tag.clone(),
-            )]),
+            std::collections::BTreeMap::from([("tag".to_string(), self.endorsements.tag.clone())]),
         );
     }
 }
@@ -2750,16 +2776,16 @@ pub(crate) async fn tinfoil_platform_endorsement(
             fetch.record();
             crate::snp::PlatformEndorsement::Verified(Arc::clone(&fetch.endorsements))
         }
-        Resolution::Unavailable(reason) => {
-            crate::snp::PlatformEndorsement::Unavailable { reason }
-        }
+        Resolution::Unavailable(reason) => crate::snp::PlatformEndorsement::Unavailable { reason },
     }
 }
 
 fn attestation_payload(attestation: &serde_json::Value) -> Option<Vec<u8>> {
     use base64::Engine;
     let payload_b64 = attestation["bundle"]["dsseEnvelope"]["payload"].as_str()?;
-    base64::engine::general_purpose::STANDARD.decode(payload_b64).ok()
+    base64::engine::general_purpose::STANDARD
+        .decode(payload_b64)
+        .ok()
 }
 
 fn endorsements_from_signed_payload(
@@ -2789,8 +2815,7 @@ fn endorsements_from_signed_payload(
     ))
 }
 
-async fn fetch_platform_endorsements(
-) -> Result<VerifiedEndorsementFetch, String> {
+async fn fetch_platform_endorsements() -> Result<VerifiedEndorsementFetch, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         // Evidence fetch may carry a GitHub token: never follow redirects.
@@ -2864,9 +2889,10 @@ async fn fetch_platform_endorsements(
         }
         let bundle_json =
             serde_json::to_string(&attestation["bundle"]).map_err(|e| e.to_string())?;
-        let verified = verify_sigstore_bundle(&bundle_json, PLATFORM_ENDORSEMENTS_REPO, &asset.bytes)
-            .await
-            .unwrap_or(false);
+        let verified =
+            verify_sigstore_bundle(&bundle_json, PLATFORM_ENDORSEMENTS_REPO, &asset.bytes)
+                .await
+                .unwrap_or(false);
         if !verified {
             log::warn!("[sigstore] platform endorsements bundle did not verify for {tag}");
             continue;
@@ -2895,7 +2921,6 @@ async fn fetch_platform_endorsements(
     ))
 }
 
-
 /// Fulcio extension OIDs (sigstore/fulcio docs/oid-info.md): .1.3 is the GitHub workflow SHA,
 /// .1.5 the workflow repository. .1.1 to .1.6 hold a raw UTF-8 string, .1.8+ a DER UTF8String.
 pub(crate) const FULCIO_GITHUB_WORKFLOW_SHA_SUFFIX: &[u64] = &[1, 3, 6, 1, 4, 1, 57264, 1, 3];
@@ -2923,15 +2948,16 @@ fn bundle_leaf_certificate_der(bundle: &serde_json::Value) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(raw).ok()
 }
 
-pub(crate) fn cert_fulcio_string(leaf_der: &[u8], oid_suffix: &[u64]) -> Result<Option<String>, VerifyError> {
+pub(crate) fn cert_fulcio_string(
+    leaf_der: &[u8],
+    oid_suffix: &[u64],
+) -> Result<Option<String>, VerifyError> {
     let (_, cert) =
         x509_parser::parse_x509_certificate(leaf_der).map_err(|e| VerifyError::Decode {
             reason: format!("Sigstore leaf certificate is not parseable X.509: {e}"),
         })?;
-    let oid = x509_parser::asn1_rs::Oid::from(oid_suffix).map_err(|e| {
-        VerifyError::Decode {
-            reason: format!("Fulcio OID {oid_suffix:?} is not a valid OID: {e}"),
-        }
+    let oid = x509_parser::asn1_rs::Oid::from(oid_suffix).map_err(|e| VerifyError::Decode {
+        reason: format!("Fulcio OID {oid_suffix:?} is not a valid OID: {e}"),
     })?;
     let Some(ext) = cert
         .get_extension_unique(&oid)
@@ -2943,9 +2969,12 @@ pub(crate) fn cert_fulcio_string(leaf_der: &[u8], oid_suffix: &[u64]) -> Result<
     };
     // DER first: a DER UTF8String body is itself valid UTF-8, so the raw
     // check must come second to avoid misreading tag+length bytes.
-    match <x509_parser::asn1_rs::Utf8String as x509_parser::prelude::FromDer>::from_der(ext.value) {
-        Ok((rest, text)) if rest.is_empty() => return Ok(Some(text.as_ref().to_string())),
-        _ => {}
+    if let Ok((rest, text)) =
+        <x509_parser::asn1_rs::Utf8String as x509_parser::prelude::FromDer>::from_der(ext.value)
+    {
+        if rest.is_empty() {
+            return Ok(Some(text.as_ref().to_string()));
+        }
     }
     match std::str::from_utf8(ext.value) {
         Ok(text) => Ok(Some(text.to_string())),
@@ -3042,11 +3071,14 @@ pub(crate) fn router_model_pin(
     let field = |key: &str| -> Result<Option<String>, VerifyError> {
         match entry.get(key) {
             None => Ok(None),
-            Some(value) => value.as_str().map(|v| Some(v.to_string())).ok_or_else(|| {
-                VerifyError::Decode {
-                    reason: format!("router config.yml models.{model}.{key} is not a string"),
-                }
-            }),
+            Some(value) => {
+                value
+                    .as_str()
+                    .map(|v| Some(v.to_string()))
+                    .ok_or_else(|| VerifyError::Decode {
+                        reason: format!("router config.yml models.{model}.{key} is not a string"),
+                    })
+            }
         }
     };
     match (field("repo")?, field("project")?) {
@@ -3061,7 +3093,11 @@ pub(crate) fn router_model_pin(
     }
 }
 
-fn env_var_names(value: &serde_norway::Value, names: &mut Vec<String>, malformed: &mut Vec<String>) {
+fn env_var_names(
+    value: &serde_norway::Value,
+    names: &mut Vec<String>,
+    malformed: &mut Vec<String>,
+) {
     // A YAML merge key could pull a guarded variable in from an anchor this scan never sees,
     // so any `<<` key is treated as malformed.
     let merge_key = serde_norway::Value::String("<<".to_string());
@@ -3073,9 +3109,7 @@ fn env_var_names(value: &serde_norway::Value, names: &mut Vec<String>, malformed
                         let name_key = serde_norway::Value::String("name".to_string());
                         let value_key = serde_norway::Value::String("value".to_string());
                         if entry.contains_key(&merge_key) {
-                            malformed.push(
-                                "env entry uses a YAML merge key (<<)".to_string(),
-                            );
+                            malformed.push("env entry uses a YAML merge key (<<)".to_string());
                         } else if entry.len() == 2
                             && entry.contains_key(&name_key)
                             && entry.contains_key(&value_key)
@@ -3186,7 +3220,7 @@ pub(crate) fn deployment_env_guard(deployment_config: Option<&str>) -> String {
     // "Nothing found" is not "proven absent": only a document with a `containers` section
     // can be certified clean.
     let has_containers = matches!(&document, serde_norway::Value::Mapping(mapping) if mapping
-        .contains_key(&serde_norway::Value::String("containers".to_string())));
+        .contains_key(serde_norway::Value::String("containers".to_string())));
     if has_containers {
         "clean".to_string()
     } else {
@@ -3199,7 +3233,9 @@ static ROUTER_CONFIG_CACHE: LazyLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> =
 
 /// Only successes are cached: a transient failure must not deny admission credit to every
 /// other router-served check in the run.
-async fn router_config_at_commit(commit: &str) -> Result<Result<Arc<Vec<u8>>, String>, VerifyError> {
+async fn router_config_at_commit(
+    commit: &str,
+) -> Result<Result<Arc<Vec<u8>>, String>, VerifyError> {
     if let Some(cached) = ROUTER_CONFIG_CACHE
         .lock()
         .ok()
@@ -3233,7 +3269,9 @@ const ROUTER_CONFIG_MAX_BYTES: u64 = 256 * 1024;
 
 async fn fetch_router_config(commit: &str) -> Result<Vec<u8>, String> {
     if !is_safe_source_commit(commit) {
-        return Err(format!("router source commit {commit:?} is not a SHA-1 hex value"));
+        return Err(format!(
+            "router source commit {commit:?} is not a SHA-1 hex value"
+        ));
     }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -3304,7 +3342,8 @@ async fn release_attestation(
     url: String,
     token: Option<&str>,
 ) -> Result<Option<Arc<serde_json::Value>>, VerifyError> {
-    match fetch_github_json_status(client, &url, token, Some("application/vnd.github+json")).await? {
+    match fetch_github_json_status(client, &url, token, Some("application/vnd.github+json")).await?
+    {
         Ok(json) => Ok(Some(json)),
         Err(reqwest::StatusCode::NOT_FOUND) => Ok(None),
         Err(status) => Err(VerifyError::Network {
@@ -3324,9 +3363,7 @@ where
     F: FnMut(String) -> FutF,
     FutF: std::future::Future<Output = Result<Option<CandidateAssets>, VerifyError>>,
     L: FnMut(String) -> FutL,
-    FutL: std::future::Future<
-        Output = Result<Option<Arc<serde_json::Value>>, VerifyError>,
-    >,
+    FutL: std::future::Future<Output = Result<Option<Arc<serde_json::Value>>, VerifyError>>,
     V: FnMut(String, Arc<Vec<u8>>) -> FutV,
     FutV: std::future::Future<Output = Result<bool, VerifyError>>,
 {
@@ -3347,13 +3384,13 @@ where
             );
             continue;
         };
-        let attestations = att_data["attestations"].as_array().ok_or_else(|| {
-            VerifyError::Decode {
-                reason: "No attestations array".into(),
-            }
-        })?;
-        let Some(bundle_value) = attestations.iter().find_map(|entry| entry.get("bundle"))
-        else {
+        let attestations =
+            att_data["attestations"]
+                .as_array()
+                .ok_or_else(|| VerifyError::Decode {
+                    reason: "No attestations array".into(),
+                })?;
+        let Some(bundle_value) = attestations.iter().find_map(|entry| entry.get("bundle")) else {
             continue;
         };
         if attempts >= MAX_RELEASE_ATTEMPTS {
@@ -3398,9 +3435,9 @@ where
     }
     Ok(None)
 }
-static NEWEST_VERIFIED_RELEASE_CACHE: LazyLock<
-    Mutex<HashMap<String, Arc<Option<(String, String)>>>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type NewestVerifiedReleaseCache = Mutex<HashMap<String, Arc<Option<(String, String)>>>>;
+static NEWEST_VERIFIED_RELEASE_CACHE: LazyLock<NewestVerifiedReleaseCache> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 async fn verified_release_for(
     client: &reqwest::Client,
@@ -3554,8 +3591,8 @@ mod tests {
 
     fn spawn_scripted_http(
         respond: impl Fn(usize, &str) -> (&'static str, Vec<(&'static str, String)>, String)
-        + Send
-        + 'static,
+            + Send
+            + 'static,
     ) -> std::net::SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3588,7 +3625,10 @@ mod tests {
     fn github_rate_limited_distinguishes_quota_from_plain_forbidden() {
         let mut exhausted = reqwest::header::HeaderMap::new();
         exhausted.insert("x-ratelimit-remaining", "0".parse().unwrap());
-        assert!(github_rate_limited(reqwest::StatusCode::FORBIDDEN, &exhausted));
+        assert!(github_rate_limited(
+            reqwest::StatusCode::FORBIDDEN,
+            &exhausted
+        ));
         assert!(github_rate_limited(
             reqwest::StatusCode::TOO_MANY_REQUESTS,
             &reqwest::header::HeaderMap::new()
@@ -3602,7 +3642,10 @@ mod tests {
 
         let mut remaining = reqwest::header::HeaderMap::new();
         remaining.insert("x-ratelimit-remaining", "59".parse().unwrap());
-        assert!(!github_rate_limited(reqwest::StatusCode::FORBIDDEN, &remaining));
+        assert!(!github_rate_limited(
+            reqwest::StatusCode::FORBIDDEN,
+            &remaining
+        ));
         assert!(!github_rate_limited(
             reqwest::StatusCode::FORBIDDEN,
             &reqwest::header::HeaderMap::new()
@@ -3636,17 +3679,26 @@ mod tests {
         assert_eq!(source, ReleaseListSource::Current);
         assert_eq!(source.describe(), "current GitHub release list");
 
-        let (entry, source) =
-            resolve_release_list(Ok(ReleaseListFetch::NotModified), Some(retained.clone()), 1_700_000_200)
-                .unwrap();
+        let (entry, source) = resolve_release_list(
+            Ok(ReleaseListFetch::NotModified),
+            Some(retained.clone()),
+            1_700_000_200,
+        )
+        .unwrap();
         assert_eq!(entry.tags, vec!["v2", "v1"]);
         assert_eq!(entry.etag.as_deref(), Some("W/\"list-7\""));
         assert_eq!(entry.confirmed_at, 1_700_000_200);
         assert_eq!(source, ReleaseListSource::Current);
 
         let (entry, _) = resolve_release_list(
-            Ok(ReleaseListFetch::Fresh { tags: Vec::new(), etag: None }),
-            Some(ReleaseListEntry { etag: None, ..retained.clone() }),
+            Ok(ReleaseListFetch::Fresh {
+                tags: Vec::new(),
+                etag: None,
+            }),
+            Some(ReleaseListEntry {
+                etag: None,
+                ..retained.clone()
+            }),
             1_700_000_300,
         )
         .unwrap();
@@ -3670,7 +3722,8 @@ mod tests {
             reason: "GitHub API rate limit in effect for 1142s".to_string(),
         };
 
-        let (entry, source) = resolve_release_list(Err(limited()), Some(retained.clone()), now).unwrap();
+        let (entry, source) =
+            resolve_release_list(Err(limited()), Some(retained.clone()), now).unwrap();
         assert_eq!(entry.tags, vec!["v2", "v1"]);
         assert_eq!(entry.etag.as_deref(), Some("W/\"list-7\""));
         assert_eq!(
@@ -3721,7 +3774,11 @@ mod tests {
         assert_eq!(loaded.version, RELEASE_LIST_FILE_VERSION);
         assert_eq!(loaded.lists.get("owner/repo"), Some(&entry));
 
-        std::fs::write(&path, br#"{"version":99,"lists":{"owner/repo":{"tags":["v0"],"confirmed_at":1}}}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"version":99,"lists":{"owner/repo":{"tags":["v0"],"confirmed_at":1}}}"#,
+        )
+        .unwrap();
         assert!(load_release_lists(&path).lists.is_empty());
         let mut oversized = Vec::new();
         oversized.resize(RELEASE_LIST_FILE_MAX_BYTES as usize + 1, b' ');
@@ -3759,34 +3816,37 @@ mod tests {
                     ],
                     r#"{"message":"API rate limit exceeded for 203.0.113.7. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)"}"#.to_string(),
                 )
-        });
-        let started = std::time::Instant::now();
-        let result = fetch_release_list(
-            &reqwest::Client::new(),
-            &format!("http://{addr}/repos/o/r/releases"),
-            None,
-            None,
-            |releases| release_candidates_for_assets(releases, None, &REQUIRED_RELEASE_ASSETS),
-        )
-        .await;
-        match result {
-            Err(VerifyError::Network { reason }) => {
-                assert!(reason.starts_with("GitHub API rate limit in effect for "), "{reason}");
-                let seconds: u64 = reason
-                    .rsplit(' ')
-                    .next()
-                    .unwrap()
-                    .trim_end_matches('s')
-                    .parse()
-                    .unwrap();
-                assert!((1190..=1200).contains(&seconds), "{reason}");
+            });
+            let started = std::time::Instant::now();
+            let result = fetch_release_list(
+                &reqwest::Client::new(),
+                &format!("http://{addr}/repos/o/r/releases"),
+                None,
+                None,
+                |releases| release_candidates_for_assets(releases, None, &REQUIRED_RELEASE_ASSETS),
+            )
+            .await;
+            match result {
+                Err(VerifyError::Network { reason }) => {
+                    assert!(
+                        reason.starts_with("GitHub API rate limit in effect for "),
+                        "{reason}"
+                    );
+                    let seconds: u64 = reason
+                        .rsplit(' ')
+                        .next()
+                        .unwrap()
+                        .trim_end_matches('s')
+                        .parse()
+                        .unwrap();
+                    assert!((1190..=1200).contains(&seconds), "{reason}");
+                }
+                other => panic!("expected a rate-limit Network error, got {other:?}"),
             }
-            other => panic!("expected a rate-limit Network error, got {other:?}"),
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "must not wait for the quota window inside the check"
-        );
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "must not wait for the quota window inside the check"
+            );
         });
     }
     #[test]
@@ -3810,22 +3870,24 @@ mod tests {
                         release_list_body(&["v3", "v2", "v1"]),
                     )
                 }
-        });
-        let fetch = fetch_release_list(
-            &reqwest::Client::new(),
-            &format!("http://{addr}/repos/o/r/releases"),
-            None,
-            None,
-            |releases| release_candidates_for_assets(releases, None, &REQUIRED_RELEASE_ASSETS),
-        )
-        .await;
-        match fetch {
-            Ok(ReleaseListFetch::Fresh { tags, etag }) => {
-                assert_eq!(tags, vec!["v3", "v2", "v1"]);
-                assert_eq!(etag.as_deref(), Some("W/\"list-7\""));
+            });
+            let fetch = fetch_release_list(
+                &reqwest::Client::new(),
+                &format!("http://{addr}/repos/o/r/releases"),
+                None,
+                None,
+                |releases| release_candidates_for_assets(releases, None, &REQUIRED_RELEASE_ASSETS),
+            )
+            .await;
+            match fetch {
+                Ok(ReleaseListFetch::Fresh { tags, etag }) => {
+                    assert_eq!(tags, vec!["v3", "v2", "v1"]);
+                    assert_eq!(etag.as_deref(), Some("W/\"list-7\""));
+                }
+                other => panic!(
+                    "expected a fresh list after waiting out the short window, got {other:?}"
+                ),
             }
-            other => panic!("expected a fresh list after waiting out the short window, got {other:?}"),
-        }
         });
     }
     #[test]
@@ -3836,22 +3898,22 @@ mod tests {
             let addr = spawn_scripted_http(move |_, head| {
                 *captured.lock().unwrap() = head.to_string();
                 ("304 Not Modified", Vec::new(), String::new())
-        });
-        let fetch = fetch_release_list(
-            &reqwest::Client::new(),
-            &format!("http://{addr}/repos/o/r/releases"),
-            None,
-            Some("W/\"list-7\""),
-            |releases| release_candidates_for_assets(releases, None, &REQUIRED_RELEASE_ASSETS),
-        )
-        .await;
-        assert!(matches!(fetch, Ok(ReleaseListFetch::NotModified)));
-        let head = seen.lock().unwrap().to_ascii_lowercase();
-        assert!(
-            head.contains("if-none-match: w/\"list-7\""),
-            "the retained ETag must turn the call into a revalidation: {head}"
-        );
-        assert!(!head.contains("authorization:"), "no token was configured");
+            });
+            let fetch = fetch_release_list(
+                &reqwest::Client::new(),
+                &format!("http://{addr}/repos/o/r/releases"),
+                None,
+                Some("W/\"list-7\""),
+                |releases| release_candidates_for_assets(releases, None, &REQUIRED_RELEASE_ASSETS),
+            )
+            .await;
+            assert!(matches!(fetch, Ok(ReleaseListFetch::NotModified)));
+            let head = seen.lock().unwrap().to_ascii_lowercase();
+            assert!(
+                head.contains("if-none-match: w/\"list-7\""),
+                "the retained ETag must turn the call into a revalidation: {head}"
+            );
+            assert!(!head.contains("authorization:"), "no token was configured");
         });
     }
 
@@ -3864,7 +3926,8 @@ mod tests {
             let client = reqwest::Client::new();
 
             let download =
-                send_github_request_attempt(GithubQuota::ReleaseDownload, || client.get(&url)).await;
+                send_github_request_attempt(GithubQuota::ReleaseDownload, || client.get(&url))
+                    .await;
             assert!(
                 matches!(&download, Ok(Ok(response)) if response.status() == reqwest::StatusCode::OK),
                 "a release download must not be gated by the API quota: {download:?}"
@@ -3872,7 +3935,10 @@ mod tests {
 
             match send_github_request_attempt(GithubQuota::RestApi, || client.get(&url)).await {
                 Err(VerifyError::Network { reason }) => {
-                    assert!(reason.starts_with("GitHub API rate limit in effect for "), "{reason}")
+                    assert!(
+                        reason.starts_with("GitHub API rate limit in effect for "),
+                        "{reason}"
+                    )
                 }
                 other => panic!("an API call must stay gated, got {other:?}"),
             }
@@ -3887,7 +3953,10 @@ mod tests {
                 if n == 1 {
                     (
                         "429 Too Many Requests",
-                        vec![("x-ratelimit-remaining", "0".to_string()), ("x-ratelimit-reset", reset.clone())],
+                        vec![
+                            ("x-ratelimit-remaining", "0".to_string()),
+                            ("x-ratelimit-reset", reset.clone()),
+                        ],
                         String::new(),
                     )
                 } else {
@@ -3897,8 +3966,12 @@ mod tests {
             let url = format!("http://{addr}/o/r/releases/download/v1/tinfoil.hash");
             let client = reqwest::Client::new();
             let download =
-                send_github_request_attempt(GithubQuota::ReleaseDownload, || client.get(&url)).await;
-            assert!(matches!(&download, Ok(Ok(_))), "retried after a short delay: {download:?}");
+                send_github_request_attempt(GithubQuota::ReleaseDownload, || client.get(&url))
+                    .await;
+            assert!(
+                matches!(&download, Ok(Ok(_))),
+                "retried after a short delay: {download:?}"
+            );
             assert_eq!(
                 github_rate_limit_backoff(),
                 None,
@@ -3906,7 +3979,6 @@ mod tests {
             );
         });
     }
-
 
     /// Fixture captured from Tinfoil's public model config.
     #[test]
@@ -3977,7 +4049,10 @@ mod tests {
         assert_eq!(embeddings["input"], "ping");
         assert!(embeddings.get("messages").is_none());
 
-        assert_eq!(probe_payload("qwen3-tts", "/v1/audio/speech")["voice"], "ryan");
+        assert_eq!(
+            probe_payload("qwen3-tts", "/v1/audio/speech")["voice"],
+            "ryan"
+        );
         assert_eq!(
             probe_payload("voxtral-tts", "/v1/audio/speech")["voice"],
             "neutral_male"
@@ -3996,9 +4071,17 @@ mod tests {
         let wav = silent_wav();
         assert_eq!(&wav[..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
-        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize, wav.len() - 8);
-        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize, wav.len() - 44);
-        assert!(body.windows(wav.len()).any(|window| window == wav.as_slice()));
+        assert_eq!(
+            u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize,
+            wav.len() - 8
+        );
+        assert_eq!(
+            u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,
+            wav.len() - 44
+        );
+        assert!(body
+            .windows(wav.len())
+            .any(|window| window == wav.as_slice()));
     }
 
     #[test]
@@ -4029,10 +4112,7 @@ mod tests {
     fn credential_probe_urls_only_allowlisted_paths_on_the_intended_origin() {
         for path in ["/v1/chat/completions", "/v1/decisions"] {
             let url = router_probe_url(path).unwrap();
-            assert_eq!(
-                url.as_str(),
-                format!("https://{TINFOIL_ROUTER_HOST}{path}")
-            );
+            assert_eq!(url.as_str(), format!("https://{TINFOIL_ROUTER_HOST}{path}"));
         }
         let url = enclave_probe_url("pii-filter.tinfoil.sh", "/redact").unwrap();
         assert_eq!(url.as_str(), "https://pii-filter.tinfoil.sh/redact");
@@ -4052,10 +4132,7 @@ mod tests {
             "",
         ] {
             let error = router_probe_url(endpoint).expect_err(endpoint);
-            assert!(
-                error.contains("not an allowlisted"),
-                "{endpoint}: {error}"
-            );
+            assert!(error.contains("not an allowlisted"), "{endpoint}: {error}");
         }
     }
 
@@ -4096,8 +4173,7 @@ mod tests {
                 "endpoint": "/redact",
             }))
             .unwrap();
-            let TinfoilProbePlan::DirectEnclave { host, .. } = probe_plan_for(Some(&entry))
-            else {
+            let TinfoilProbePlan::DirectEnclave { host, .. } = probe_plan_for(Some(&entry)) else {
                 panic!("{model:?} must plan a direct enclave");
             };
             let error = enclave_probe_url(&host, "/redact").expect_err(model);
@@ -4156,7 +4232,11 @@ mod tests {
             assert_eq!(enclave_host, None, "{endpoint}");
             assert!(predicates.is_empty(), "{endpoint}");
         }
-        for host in ["evil.com/x", "user@evil.example", "pii-filter.tinfoil.sh:8443"] {
+        for host in [
+            "evil.com/x",
+            "user@evil.example",
+            "pii-filter.tinfoil.sh:8443",
+        ] {
             let probe =
                 probe_direct_enclave(&client, host, "pii-filter", "secret-key", "/redact").await;
             assert_eq!(probe.served, None, "{host}");
@@ -4191,13 +4271,8 @@ mod tests {
     #[test]
     fn probe_tls_binding_matches_only_the_quote_bound_key() {
         let attested = "aa".repeat(32);
-        let (matches, note) = probe_tls_binding(
-            Some(&attested),
-            Some(&attested),
-            Some(true),
-            None,
-            None,
-        );
+        let (matches, note) =
+            probe_tls_binding(Some(&attested), Some(&attested), Some(true), None, None);
         assert_eq!(matches, Some(true));
         assert!(note.is_none());
 
@@ -4228,8 +4303,7 @@ mod tests {
             .as_deref()
             .is_some_and(|note| note.contains("does not bind a TLS key")));
 
-        let (matches, note) =
-            probe_tls_binding(None, Some(&"aa".repeat(32)), None, None, None);
+        let (matches, note) = probe_tls_binding(None, Some(&"aa".repeat(32)), None, None, None);
         assert_eq!(matches, None);
         assert!(note.as_deref().is_some_and(|note| note.contains("not run")));
 
@@ -4706,8 +4780,7 @@ services:
                 "assets": [{"name": "manifest.json"}],
             },
         ]);
-        let tags =
-            super::release_candidates_for_assets(&releases, None, &["manifest.json"]);
+        let tags = super::release_candidates_for_assets(&releases, None, &["manifest.json"]);
         assert_eq!(tags, vec!["v1.64.0".to_string()]);
         assert_eq!(
             super::release_candidates_from_list(&releases, None),
@@ -4799,9 +4872,10 @@ services:
     fn endorsement_binding_accepts_the_signed_payload_for_the_artifact() {
         let digest = "ab".repeat(32);
         let payload = endorsement_payload(&digest, PLATFORM_ENDORSEMENTS_PREDICATE);
-        let endorsements = super::endorsements_from_signed_payload(&payload, &digest, "platform-v9")
-            .expect("valid predicate must parse")
-            .expect("a payload naming the artifact must bind");
+        let endorsements =
+            super::endorsements_from_signed_payload(&payload, &digest, "platform-v9")
+                .expect("valid predicate must parse")
+                .expect("a payload naming the artifact must bind");
         assert_eq!(endorsements.tag, "platform-v9");
     }
 
@@ -4816,17 +4890,18 @@ services:
 
     #[test]
     fn endorsement_binding_rejects_a_wrong_subject_digest() {
-        let payload =
-            endorsement_payload(&"cd".repeat(32), PLATFORM_ENDORSEMENTS_PREDICATE);
-        let bound = super::endorsements_from_signed_payload(&payload, &"ab".repeat(32), "platform-v9")
-            .expect("a wrong subject digest is not an error");
+        let payload = endorsement_payload(&"cd".repeat(32), PLATFORM_ENDORSEMENTS_PREDICATE);
+        let bound =
+            super::endorsements_from_signed_payload(&payload, &"ab".repeat(32), "platform-v9")
+                .expect("a wrong subject digest is not an error");
         assert!(bound.is_none());
     }
 
     #[test]
     fn endorsement_binding_rejects_a_malformed_payload() {
-        let bound = super::endorsements_from_signed_payload(b"not json", &"ab".repeat(32), "platform-v9")
-            .expect("a malformed payload is not an error");
+        let bound =
+            super::endorsements_from_signed_payload(b"not json", &"ab".repeat(32), "platform-v9")
+                .expect("a malformed payload is not an error");
         assert!(bound.is_none());
 
         let payload = serde_json::json!({
@@ -5367,11 +5442,17 @@ services:
         for (model, repo) in [
             ("gpt-oss-120b", "tinfoilsh/confidential-gpt-oss-120b"),
             ("glm-5-3", "tinfoilsh/confidential-glm5-3-nvfp4"),
-            ("deepseek-v4-1-flash", "tinfoilsh/confidential-deepseek-v4-1-flash"),
+            (
+                "deepseek-v4-1-flash",
+                "tinfoilsh/confidential-deepseek-v4-1-flash",
+            ),
             ("gemma4-31b", "tinfoilsh/confidential-gemma4-31b"),
             ("llama3-3-70b", "tinfoilsh/confidential-llama3-3-70b"),
             ("inkling-2-small", "tinfoilsh/confidential-inkling-2-small"),
-            ("gpt-oss-safeguard-120b", "tinfoilsh/confidential-gpt-oss-safeguard-120b"),
+            (
+                "gpt-oss-safeguard-120b",
+                "tinfoilsh/confidential-gpt-oss-safeguard-120b",
+            ),
             ("kimi-k3-1-pro", "tinfoilsh/confidential-kimi-k3-1-pro"),
         ] {
             assert_eq!(
@@ -5429,7 +5510,10 @@ services:
         )
         .unwrap();
         assert!(super::dsse_subject_digest_matches(&payload, &digest));
-        assert!(!super::dsse_subject_digest_matches(&payload, &"ab".repeat(32)));
+        assert!(!super::dsse_subject_digest_matches(
+            &payload,
+            &"ab".repeat(32)
+        ));
     }
 
     #[test]
@@ -5439,12 +5523,9 @@ services:
         )
         .unwrap();
         let entry = super::catalog_entry(&catalog, "whisper-large-v3-turbo").unwrap();
-        let config_repo = repo_pin(
-            ROUTER_CONFIG_YML.as_bytes(),
-            "whisper-large-v3-turbo",
-        )
-        .unwrap()
-        .unwrap();
+        let config_repo = repo_pin(ROUTER_CONFIG_YML.as_bytes(), "whisper-large-v3-turbo")
+            .unwrap()
+            .unwrap();
         assert_ne!(entry.repo.as_deref(), Some(config_repo.as_str()));
     }
 
@@ -5453,24 +5534,36 @@ services:
         let config = include_bytes!("../tests/fixtures/tinfoil/router_config_at_1eb7ef26.yml");
         assert_eq!(
             super::router_model_pin(config, "gemma4-31b").unwrap(),
-            Some(super::RouterModelPin::Project("tinfoil-inference/gemma4-31b".to_string()))
+            Some(super::RouterModelPin::Project(
+                "tinfoil-inference/gemma4-31b".to_string()
+            ))
         );
         assert_eq!(
             super::router_model_pin(config, "whisper-large-v3-turbo").unwrap(),
-            Some(super::RouterModelPin::Project("tinfoil-inference/small-models".to_string()))
+            Some(super::RouterModelPin::Project(
+                "tinfoil-inference/small-models".to_string()
+            ))
         );
         assert_eq!(
             super::router_model_pin(config, "doc-upload").unwrap(),
-            Some(super::RouterModelPin::Repo("tinfoilsh/confidential-doc-upload".to_string()))
+            Some(super::RouterModelPin::Repo(
+                "tinfoilsh/confidential-doc-upload".to_string()
+            ))
         );
-        assert_eq!(super::router_model_pin(config, "no-such-model").unwrap(), None);
+        assert_eq!(
+            super::router_model_pin(config, "no-such-model").unwrap(),
+            None
+        );
         // An entry naming both, or neither, cannot be trusted.
         for entry in [
             "models:\n  m:\n    repo: a/b\n    project: c/d\n",
             "models:\n  m:\n    other: x\n",
             "models:\n  m:\n    project: [a]\n",
         ] {
-            assert!(super::router_model_pin(entry.as_bytes(), "m").is_err(), "{entry}");
+            assert!(
+                super::router_model_pin(entry.as_bytes(), "m").is_err(),
+                "{entry}"
+            );
         }
     }
 
@@ -5478,12 +5571,28 @@ services:
     async fn admission_fails_before_the_network_when_the_router_release_is_unverified() {
         let client = reqwest::Client::new();
         for (bundle_verified, commit, code) in [
-            (false, Some("0f1270114bd6066772a83540b8a491c0450b6e0d".to_string()), "router_release_unverified"),
+            (
+                false,
+                Some("0f1270114bd6066772a83540b8a491c0450b6e0d".to_string()),
+                "router_release_unverified",
+            ),
             (true, None, "router_commit_extension_absent"),
             (true, Some("v0.0.179".to_string()), "router_config_unusable"),
-            (true, Some("0f1270114bd6066772a83540b8a491c0450b6e".to_string()), "router_config_unusable"),
-            (true, Some("0F1270114BD6066772A83540B8A491C0450B6E0D".to_string()), "router_config_unusable"),
-            (true, Some("0f1270114bd6066772a83540b8a491c0450b6e0g".to_string()), "router_config_unusable"),
+            (
+                true,
+                Some("0f1270114bd6066772a83540b8a491c0450b6e".to_string()),
+                "router_config_unusable",
+            ),
+            (
+                true,
+                Some("0F1270114BD6066772A83540B8A491C0450B6E0D".to_string()),
+                "router_config_unusable",
+            ),
+            (
+                true,
+                Some("0f1270114bd6066772a83540b8a491c0450b6e0g".to_string()),
+                "router_config_unusable",
+            ),
         ] {
             let admission = super::verify_router_admission(
                 &client,
@@ -5516,10 +5625,7 @@ services:
         release_list_repo: &str,
     ) {
         if let Ok(mut cache) = super::ROUTER_CONFIG_CACHE.lock() {
-            cache.insert(
-                commit.to_string(),
-                Arc::new(config_yml.as_bytes().to_vec()),
-            );
+            cache.insert(commit.to_string(), Arc::new(config_yml.as_bytes().to_vec()));
         }
         let catalog = super::parse_catalog(catalog_json.as_bytes()).unwrap();
         if let Ok(mut cache) = super::tinfoil_model_config_cache().lock() {
@@ -5549,6 +5655,7 @@ services:
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn admission_end_to_end_from_recorded_config_without_network() {
         let _serial = ADMISSION_CACHE_TEST_LOCK
             .lock()
@@ -5556,9 +5663,7 @@ services:
         let client = reqwest::Client::new();
         let commit = "cc".repeat(20);
         let repo = "tinfoilsh/confidential-gpt-oss-120b";
-        let catalog = format!(
-            r#"[{{"modelName": "gpt-oss-120b", "repo": "{repo}"}}]"#
-        );
+        let catalog = format!(r#"[{{"modelName": "gpt-oss-120b", "repo": "{repo}"}}]"#);
         seed_admission_caches(&commit, ROUTER_CONFIG_YML, &catalog, repo);
 
         let missing = super::verify_router_admission(
@@ -5717,6 +5822,7 @@ services:
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn admission_end_to_end_credits_a_verified_model_release() {
         let _serial = ADMISSION_CACHE_TEST_LOCK
             .lock()
@@ -5825,7 +5931,10 @@ services:
             );
         }
         let guard = super::deployment_env_guard(Some("containers: [unterminated"));
-        assert!(guard.starts_with("blocked:"), "unparseable YAML must block, got {guard:?}");
+        assert!(
+            guard.starts_with("blocked:"),
+            "unparseable YAML must block, got {guard:?}"
+        );
         assert_eq!(
             super::deployment_env_guard(None),
             "absent",
@@ -5855,14 +5964,19 @@ services:
             );
         }
 
-        for config in ["", "   \n", "just-a-scalar", "[1, 2]", "networks:\n  web: {}\n"] {
+        for config in [
+            "",
+            "   \n",
+            "just-a-scalar",
+            "[1, 2]",
+            "networks:\n  web: {}\n",
+        ] {
             let guard = super::deployment_env_guard(Some(config));
             assert!(
                 guard.starts_with("blocked:"),
                 "document without a containers section must block, got {guard:?} for {config:?}"
             );
         }
-
     }
 
     #[tokio::test]

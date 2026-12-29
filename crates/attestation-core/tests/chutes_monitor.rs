@@ -114,8 +114,7 @@ fn nanogpt_models_resolve_to_exactly_one_tee_chute() {
         tee,
     })
     .collect::<Vec<_>>();
-    let resolve =
-        |model: &str| match_chutes_chute(model, &chutes).map(|chute| chute.name.clone());
+    let resolve = |model: &str| match_chutes_chute(model, &chutes).map(|chute| chute.name.clone());
 
     assert_eq!(
         resolve("TEE/glm-5.1"),
@@ -161,8 +160,7 @@ fn binding_helper_matches_real_captured_sample() {
     let sample: Value = serde_json::from_str(BINDING_SAMPLE).unwrap();
     let nonce = sample["nonce"].as_str().unwrap();
     let pubkey = sample["e2e_pubkey"].as_str().unwrap();
-    let quote_bytes =
-        decode_quote(sample["intel_quote"].as_str().unwrap(), STRICT_QUOTE_TEXT)
+    let quote_bytes = decode_quote(sample["intel_quote"].as_str().unwrap(), STRICT_QUOTE_TEXT)
         .expect("sample quote must decode");
     let details = tdx_quote_details(&quote_bytes, TD_REPORT_V1_0_AND_V1_5).unwrap();
     let report_data = &details.report_data;
@@ -173,7 +171,11 @@ fn binding_helper_matches_real_captured_sample() {
         &"00".repeat(32),
         pubkey
     ));
-    assert!(!report_data_binds_key_and_nonce(report_data, nonce, "not-the-pubkey"));
+    assert!(!report_data_binds_key_and_nonce(
+        report_data,
+        nonce,
+        "not-the-pubkey"
+    ));
 }
 
 #[test]
@@ -184,12 +186,20 @@ fn redpill_binding_matches_chutes_scheme() {
     let report_data = format!("{expected}{}", "00".repeat(32));
 
     assert!(report_data_binds_with_validated_nonce(
-        &report_data, &nonce_hex, e2e_pubkey
+        &report_data,
+        &nonce_hex,
+        e2e_pubkey
     ));
     assert!(!report_data_binds_with_validated_nonce(
-        &report_data, &nonce_hex, "wrong-pubkey"
+        &report_data,
+        &nonce_hex,
+        "wrong-pubkey"
     ));
-    assert!(!report_data_binds_with_validated_nonce(&report_data, "", e2e_pubkey));
+    assert!(!report_data_binds_with_validated_nonce(
+        &report_data,
+        "",
+        e2e_pubkey
+    ));
 }
 
 #[test]
@@ -257,13 +267,22 @@ fn nanogpt_body_decode_bounds() {
 
 #[test]
 fn sdk_and_monitor_quote_decoders_disagree_on_hex_strictness() {
-    assert_eq!(decode_quote("0x0102", TOLERANT_QUOTE_TEXT), Some(vec![1, 2]));
+    assert_eq!(
+        decode_quote("0x0102", TOLERANT_QUOTE_TEXT),
+        Some(vec![1, 2])
+    );
     assert_eq!(decode_quote("0x0102", STRICT_QUOTE_TEXT), None);
-    assert_eq!(decode_quote(" 0102 ", TOLERANT_QUOTE_TEXT), Some(vec![1, 2]));
+    assert_eq!(
+        decode_quote(" 0102 ", TOLERANT_QUOTE_TEXT),
+        Some(vec![1, 2])
+    );
     assert_eq!(decode_quote(" 0102 ", STRICT_QUOTE_TEXT), None);
     assert_eq!(decode_quote(" aGk= ", TOLERANT_QUOTE_TEXT), None);
     assert_eq!(decode_quote(" aGk= ", STRICT_QUOTE_TEXT), None);
-    assert_eq!(decode_quote("aGk=", TOLERANT_QUOTE_TEXT), Some(b"hi".to_vec()));
+    assert_eq!(
+        decode_quote("aGk=", TOLERANT_QUOTE_TEXT),
+        Some(b"hi".to_vec())
+    );
     assert_eq!(decode_quote("aGk=", STRICT_QUOTE_TEXT), None);
     assert_eq!(
         decode_quote(&report_data_hex(&[0u8; 64]), STRICT_QUOTE_TEXT),
@@ -303,7 +322,10 @@ fn report_data_binding_case_and_nonce_rules_differ() {
 fn tdx_report_version_coverage_differs() {
     let td10 = tdx_quote_details(TDX_QUOTE, ALL_TD_REPORT_VERSIONS).unwrap();
     assert!(td10.report_data.len() == 128);
-    assert_eq!(tdx_quote_details(TDX_QUOTE, TD_REPORT_V1_0_AND_V1_5).unwrap(), td10);
+    assert_eq!(
+        tdx_quote_details(TDX_QUOTE, TD_REPORT_V1_0_AND_V1_5).unwrap(),
+        td10
+    );
 
     let td15ex = tdx_quote_details(TDX_QUOTE_TD15EX, ALL_TD_REPORT_VERSIONS).unwrap();
     assert!(td15ex.report_data.len() == 128);

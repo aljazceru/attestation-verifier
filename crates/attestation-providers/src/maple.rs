@@ -114,6 +114,13 @@ fn verify_nitro_attestation_inner(
         reason: format!("Failed to base64-decode attestation document: {}", e),
     })?;
 
+    if expected_nonce.is_empty() {
+        return Err(VerifyError::NonceMismatch {
+            expected: "<empty>".to_string(),
+            actual: "<unchecked>".to_string(),
+        });
+    }
+
     let (protected, _unprotected, payload, signature) = parse_cose_sign1(&doc_bytes)?;
 
     let doc = parse_attestation_document(&payload)?;
@@ -132,9 +139,10 @@ fn verify_nitro_attestation_inner(
     }
 
     let chain_as_of = replay.map(|()| (doc.timestamp / 1000) as i64);
-    let cert_chain_verified = verify_certificate_chain(&doc, chain_as_of)?;
-
-    let signature_verified = verify_cose_signature(&protected, &payload, &signature, &doc)?;
+    verify_certificate_chain(&doc, chain_as_of)?;
+    verify_cose_signature(&protected, &payload, &signature, &doc)?;
+    let cert_chain_verified = true;
+    let signature_verified = true;
 
     let mut pcrs = std::collections::BTreeMap::new();
     for (idx, val) in &doc.pcrs {
@@ -171,7 +179,7 @@ fn x25519_public_key_is_usable(key: &[u8]) -> bool {
     let public = x25519_dalek::PublicKey::from(bytes);
     // Any fixed non-zero scalar works: a low-order public key gives a non-contributory secret.
     let scalar = x25519_dalek::StaticSecret::from([0x09u8; 32]);
-    x25519_dalek::SharedSecret::from(scalar.diffie_hellman(&public)).was_contributory()
+    scalar.diffie_hellman(&public).was_contributory()
 }
 
 const MAPLE_ENCLAVE_BASE_URL: &str = "https://enclave.trymaple.ai";
@@ -522,7 +530,11 @@ impl MapleEvidence {
 
     /// `None` when the bindings held but the build comparison lacks evidence.
     pub fn session_binding(&self) -> Option<bool> {
-        match self.session.as_ref().filter(|session| session.bindings_verified()) {
+        match self
+            .session
+            .as_ref()
+            .filter(|session| session.bindings_verified())
+        {
             Some(session) => same_build(&session.attestation, &self.document),
             None => Some(false),
         }
@@ -536,7 +548,11 @@ pub fn same_build(a: &MapleNitroResult, b: &MapleNitroResult) -> Option<bool> {
         return None;
     }
     let pcr = |document: &MapleNitroResult, index: usize| {
-        document.pcrs.get(&index).filter(|value| value.len() == 96).cloned()
+        document
+            .pcrs
+            .get(&index)
+            .filter(|value| value.len() == 96)
+            .cloned()
     };
     let pairs = [0, 1, 2].map(|index| pcr(a, index).zip(pcr(b, index)));
     if pairs.iter().flatten().any(|(a, b)| a != b) {
@@ -632,6 +648,12 @@ fn parse_cose_sign1(bytes: &[u8]) -> Result<CoseSign1Parts, VerifyError> {
     let payload = decode_cbor_bytes(&mut decoder, "payload")?;
     let signature = decode_cbor_bytes(&mut decoder, "signature")?;
 
+    if decoder.position() != bytes.len() {
+        return Err(VerifyError::Decode {
+            reason: "COSE_Sign1 has trailing bytes".to_string(),
+        });
+    }
+
     Ok((protected, unprotected, payload, signature))
 }
 
@@ -686,6 +708,32 @@ fn parse_attestation_document(payload: &[u8]) -> Result<NitroAttestationDoc, Ver
             }
             consume_break(&mut decoder)?;
         }
+    }
+
+    if decoder.position() != payload.len() {
+        return Err(VerifyError::Decode {
+            reason: "Attestation document has trailing bytes".to_string(),
+        });
+    }
+    if doc.module_id.is_empty() {
+        return Err(VerifyError::Decode {
+            reason: "Attestation document is missing module_id".to_string(),
+        });
+    }
+    if doc.digest.is_empty() {
+        return Err(VerifyError::Decode {
+            reason: "Attestation document is missing digest".to_string(),
+        });
+    }
+    if doc.certificate.is_empty() {
+        return Err(VerifyError::Decode {
+            reason: "Attestation document is missing certificate".to_string(),
+        });
+    }
+    if doc.cabundle.is_empty() {
+        return Err(VerifyError::Decode {
+            reason: "Attestation document is missing cabundle".to_string(),
+        });
     }
 
     Ok(doc)
@@ -856,7 +904,7 @@ fn consume_break(decoder: &mut minicbor::Decoder<'_>) -> Result<(), VerifyError>
 fn verify_certificate_chain(
     doc: &NitroAttestationDoc,
     as_of: Option<i64>,
-) -> Result<bool, VerifyError> {
+) -> Result<(), VerifyError> {
     if doc.cabundle.is_empty() {
         return Err(VerifyError::Certificate {
             reason: "Certificate bundle is empty".to_string(),
@@ -951,7 +999,7 @@ fn verify_certificate_chain(
         }
     }
 
-    Ok(true)
+    Ok(())
 }
 
 fn certificate_is_valid_at(cert: &X509Certificate<'_>, as_of: Option<i64>) -> bool {
@@ -1010,30 +1058,31 @@ fn validate_ca_certificate(
 }
 
 fn verify_cose_signature(
-    _protected: &[u8],
-    _payload: &[u8],
-    _signature: &[u8],
+    protected: &[u8],
+    payload: &[u8],
+    signature: &[u8],
     doc: &NitroAttestationDoc,
-) -> Result<bool, VerifyError> {
+) -> Result<(), VerifyError> {
     let (_, leaf_cert) =
         X509Certificate::from_der(&doc.certificate).map_err(|e| VerifyError::Certificate {
             reason: format!("Failed to parse leaf certificate for signature: {:?}", e),
         })?;
 
-    let sig_structure = build_sig_structure(_protected, _payload);
+    let sig_structure = build_sig_structure(protected, payload);
 
     let pub_key_info = leaf_cert.public_key();
 
     if verify_p384_sha384_fixed_signature(
         pub_key_info.subject_public_key.data.as_ref(),
         &sig_structure,
-        _signature,
+        signature,
     )? {
-        Ok(true)
+        Ok(())
     } else {
-        // A failed signature is `Ok(false)`, not an error: callers must check the flag.
-        log::warn!("Maple Nitro COSE_Sign1 signature verification failed (P-384/SHA-384)");
-        Ok(false)
+        Err(VerifyError::Certificate {
+            reason: "Maple Nitro COSE_Sign1 signature verification failed (P-384/SHA-384)"
+                .to_string(),
+        })
     }
 }
 
@@ -1303,6 +1352,49 @@ mod tests {
     }
 
     #[test]
+    fn maple_rejects_malformed_truncated_and_untrusted_documents() {
+        let doc_b64 = fixture_document(include_str!(
+            "../tests/fixtures/maple/get-3890-last-good.json"
+        ));
+        let nonce = fixture_nonce(&doc_b64);
+        let source = "https://enclave.trymaple.ai/attestation/t";
+
+        assert!(verify_nitro_attestation_replay("%%%", &nonce, source).is_err());
+        assert!(verify_nitro_attestation_replay("", &nonce, source).is_err());
+        assert!(verify_nitro_attestation_replay(&doc_b64, b"", source).is_err());
+
+        let raw = BASE64.decode(&doc_b64).unwrap();
+        assert!(verify_nitro_attestation_replay(
+            &BASE64.encode(&raw[..raw.len() / 2]),
+            &nonce,
+            source
+        )
+        .is_err());
+        let mut trailing = raw.clone();
+        trailing.push(0x00);
+        assert!(
+            verify_nitro_attestation_replay(&BASE64.encode(&trailing), &nonce, source).is_err()
+        );
+
+        let err = verify_nitro_attestation_replay(&doc_b64, b"not-the-nonce", source).unwrap_err();
+        assert!(matches!(err, VerifyError::NonceMismatch { .. }), "{err}");
+    }
+
+    #[test]
+    fn maple_certificate_outside_its_window_is_rejected() {
+        let (_, root) = X509Certificate::from_der(AWS_NITRO_ROOT_CERT).unwrap();
+        assert!(certificate_is_valid_at(
+            &root,
+            Some(root.validity().not_before.timestamp())
+        ));
+        assert!(!certificate_is_valid_at(&root, Some(0)));
+        assert!(!certificate_is_valid_at(
+            &root,
+            Some(root.validity().not_after.timestamp() + 1)
+        ));
+    }
+
+    #[test]
     fn path_length_counts_the_immediate_subordinate_ca() {
         assert_eq!(subordinate_ca_count(3, 0), 2);
         assert_eq!(subordinate_ca_count(3, 1), 1);
@@ -1554,7 +1646,7 @@ mod tests {
     }
 
     #[test]
-    fn forged_signature_is_reported_by_the_flag_not_by_an_error() {
+    fn forged_signature_is_rejected() {
         let doc_b64 = fixture_document(include_str!(
             "../tests/fixtures/maple/get-3890-last-good.json"
         ));
@@ -1562,14 +1654,16 @@ mod tests {
         let mut raw = BASE64.decode(&doc_b64).unwrap();
         let last = raw.len() - 1;
         raw[last] ^= 0x01;
-        let result = verify_nitro_attestation_replay(
+        let err = verify_nitro_attestation_replay(
             &BASE64.encode(&raw),
             &nonce,
             "https://enclave.trymaple.ai/v2/session",
         )
-        .unwrap();
-        assert!(result.cert_chain_verified);
-        assert!(!result.signature_verified);
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("signature verification failed"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1586,7 +1680,9 @@ mod tests {
     #[test]
     fn session_from_an_unpinned_enclave_is_not_verified() {
         let (mut attestation, session_id) = fully_bound_session_attestation();
-        attestation.pcrs = (0..=2).map(|index| (index, format!("{index}a").repeat(48))).collect();
+        attestation.pcrs = (0..=2)
+            .map(|index| (index, format!("{index}a").repeat(48)))
+            .collect();
         let session = verified_session_transcript(attestation.clone(), &session_id);
         let mut evidence = MapleEvidence {
             document: attestation,

@@ -209,9 +209,7 @@ fn existing_database_without_enabled_table_still_runs_only() {
     assert_eq!(output.status.code(), Some(0), "{text}");
     let payload: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("providers JSON");
-    let providers = payload["providers"]
-        .as_array()
-        .expect("providers array");
+    let providers = payload["providers"].as_array().expect("providers array");
     assert_eq!(
         providers.len(),
         attestation_verifier::providers::PROVIDERS.len()

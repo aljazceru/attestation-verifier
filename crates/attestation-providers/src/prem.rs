@@ -9,10 +9,10 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::{error::VerifyError, policy::Policy};
 pub use crate::nvidia::{
     DetachedEatAppraisal as PremNvidiaVerificationResult, GpuAppraisal as PremGpuVerificationResult,
 };
+use crate::{error::VerifyError, policy::Policy};
 pub use bind::PodManifest;
 pub use report::{CpuReport, CvmReport, GpuReport};
 pub use trustbase::{ReferenceMatch, TrustbaseFileDigest, TrustbaseProvenance, TrustbaseSnapshot};
@@ -23,8 +23,10 @@ pub const PREM_GATEWAY: &str = "https://gateway.prem.io";
 const NONCE_BYTES: usize = 64;
 const ATTEST_RESPONSE_LIMIT: u64 = 16 * 1024 * 1024;
 const DEFINITION_LIMIT: u64 = 1024 * 1024;
-const TDX_REFERENCE_JSON: &str = include_str!("../../attestation-verifier/policies/prem/tdx-reference.json");
-const TRUSTBASE_PINS_JSON: &str = include_str!("../../attestation-verifier/policies/prem/trustbase-policy-pins.json");
+const TDX_REFERENCE_JSON: &str =
+    include_str!("../../attestation-verifier/policies/prem/tdx-reference.json");
+const TRUSTBASE_PINS_JSON: &str =
+    include_str!("../../attestation-verifier/policies/prem/trustbase-policy-pins.json");
 
 pub struct PremVerification {
     pub snp: Option<crate::snp::SnpVerificationResult>,
@@ -178,7 +180,15 @@ pub async fn verify(
         .to_string(),
         BTreeMap::new(),
     );
-    let parsed = match fetch_evidence(&client, Some(key), &url, "prem-attestation", ATTEST_RESPONSE_LIMIT).await {
+    let parsed = match fetch_evidence(
+        &client,
+        Some(key),
+        &url,
+        "prem-attestation",
+        ATTEST_RESPONSE_LIMIT,
+    )
+    .await
+    {
         Ok(response) => {
             if !response.observation.session_header_present {
                 // Routing metadata only: its absence is an observation, not a gate.
@@ -211,7 +221,16 @@ pub async fn verify(
     };
     let mut outcome = Outcome::default();
     if let Some(parsed) = parsed {
-        appraise(parsed, &nonce, &client, policy, &pins, &mut result, &mut outcome).await;
+        appraise(
+            parsed,
+            &nonce,
+            &client,
+            policy,
+            &pins,
+            &mut result,
+            &mut outcome,
+        )
+        .await;
     }
     finalize(result, &client, &pins, outcome).await
 }
@@ -290,11 +309,19 @@ async fn appraise_evidence(
     let mut parsed_cpu: Option<ParsedCpu> = None;
     let cpu_postcard = match &cpu {
         CpuReport::Tdx(quote_base64) => {
-            parsed_cpu = appraise_tdx(result, quote_base64, &expected_cpu_nonce, &backend, &policy.tdx).await;
+            parsed_cpu = appraise_tdx(
+                result,
+                quote_base64,
+                &expected_cpu_nonce,
+                &backend,
+                &policy.tdx,
+            )
+            .await;
             bind::cpu_report_postcard_tdx(quote_base64)
         }
         CpuReport::Sev(quote) => {
-            parsed_cpu = appraise_sev(result, quote, &expected_cpu_nonce, &backend, &policy.snp).await;
+            parsed_cpu =
+                appraise_sev(result, quote, &expected_cpu_nonce, &backend, &policy.snp).await;
             bind::cpu_report_postcard_sev(quote)
         }
         CpuReport::Azr(_) => {
@@ -314,11 +341,13 @@ async fn appraise_evidence(
     match &gpu {
         GpuReport::Absent => {
             result.details.notes.push(
-                "The report carries gpu: Absent — no GPU evidence was returned for this workload.".into(),
+                "The report carries gpu: Absent — no GPU evidence was returned for this workload."
+                    .into(),
             );
         }
         GpuReport::Nvidia(eat) => {
-            match bind::cpu_report_postcard(&cpu).map(|postcard| bind::gpu_nonce(nonce, &postcard)) {
+            match bind::cpu_report_postcard(&cpu).map(|postcard| bind::gpu_nonce(nonce, &postcard))
+            {
                 Ok(gpu_nonce) => {
                     crate::evidence::record_text(
                         "prem-gpu-nonce-derivation",
@@ -346,7 +375,9 @@ async fn appraise_evidence(
                 Err(error) => stage_error(
                     result,
                     "gpu",
-                    VerifyError::Policy { reason: format!("GPU nonce cannot be derived: {error}") },
+                    VerifyError::Policy {
+                        reason: format!("GPU nonce cannot be derived: {error}"),
+                    },
                 ),
             }
         }
@@ -368,7 +399,9 @@ async fn appraise_trustbase(
             stage_error(
                 result,
                 "trustbase",
-                VerifyError::Policy { reason: format!("Invalid Prem TDX reference policy: {error}") },
+                VerifyError::Policy {
+                    reason: format!("Invalid Prem TDX reference policy: {error}"),
+                },
             );
             return;
         }
@@ -380,14 +413,19 @@ async fn appraise_trustbase(
             return;
         }
     };
-    for file in snapshot.files.iter().filter(|file| file.path.ends_with(".rego")) {
+    for file in snapshot
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(".rego"))
+    {
         outcome
             .observed_policies
             .insert(file.path.trim_start_matches('/').to_string(), file.sha256());
     }
     let provenance = match sigstore::trust::sigstore::SigstoreTrustRoot::new(None).await {
         Err(error) => {
-            outcome.provenance_failure = Some((true, format!("sigstore trust root unavailable: {error}")));
+            outcome.provenance_failure =
+                Some((true, format!("sigstore trust root unavailable: {error}")));
             return;
         }
         Ok(trust_root) => trustbase::verify_trustbase_provenance(&snapshot, pins, trust_root).await,
@@ -406,7 +444,8 @@ async fn appraise_trustbase(
     };
     result.details.notes.push(format!(
         "Trustbase release {}: measurements and policies bound to Prem's Sigstore bundle. {}",
-        provenance.release_tag, trustbase::REKOR_NOTE
+        provenance.release_tag,
+        trustbase::REKOR_NOTE
     ));
     result.details.trustbase = Some(provenance.clone());
     outcome.provenance = Some(provenance.clone());
@@ -415,7 +454,9 @@ async fn appraise_trustbase(
         Some(ParsedCpu::Tdx(fields)) => {
             let comparison = match tdx_claims(&fields) {
                 None => Err("TDX quote fields are not valid hex".to_string()),
-                Some(claims) => trustbase::tdx_allow(&provenance.measurements, manifest, &claims, &invariants),
+                Some(claims) => {
+                    trustbase::tdx_allow(&provenance.measurements, manifest, &claims, &invariants)
+                }
             };
             if let Ok(reference) = &comparison {
                 result.details.measurements = reference.compared.clone();
@@ -426,7 +467,9 @@ async fn appraise_trustbase(
                     stage_error(
                         result,
                         "cpu",
-                        VerifyError::Policy { reason: format!("Trustbase TDX policy: {reason}") },
+                        VerifyError::Policy {
+                            reason: format!("Trustbase TDX policy: {reason}"),
+                        },
                     );
                 }
             }
@@ -449,7 +492,9 @@ async fn appraise_trustbase(
                     stage_error(
                         result,
                         "cpu",
-                        VerifyError::Policy { reason: format!("Trustbase SEV policy: {reason}") },
+                        VerifyError::Policy {
+                            reason: format!("Trustbase SEV policy: {reason}"),
+                        },
                     );
                 }
             }
@@ -473,11 +518,15 @@ async fn appraise_trustbase(
                 submod_set_consistent: nvidia.submod_set_consistent,
                 gpus: &nvidia.gpus,
             };
-            if let Err(reason) = trustbase::nvidia_allow(&provenance.measurements, manifest, &claims) {
+            if let Err(reason) =
+                trustbase::nvidia_allow(&provenance.measurements, manifest, &claims)
+            {
                 stage_error(
                     result,
                     "gpu",
-                    VerifyError::Policy { reason: format!("Trustbase NVIDIA policy: {reason}") },
+                    VerifyError::Policy {
+                        reason: format!("Trustbase NVIDIA policy: {reason}"),
+                    },
                 );
             }
         }
@@ -490,15 +539,21 @@ async fn fetch_definition(
     manifest: &PodManifest,
 ) -> Result<trustbase::WorkloadDefinition, String> {
     let url = trustbase::definition_url(measurements, manifest)?;
-    let response = fetch_evidence(client, None, &url, "prem-workload-definition", DEFINITION_LIMIT)
-        .await
-        .map_err(|error| error.to_string())?;
+    let response = fetch_evidence(
+        client,
+        None,
+        &url,
+        "prem-workload-definition",
+        DEFINITION_LIMIT,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     trustbase::workload_definition(measurements, manifest, &response.body)
 }
 
 enum ParsedCpu {
-    Tdx(crate::tdx::TdxVerificationResult),
-    Sev(sev::firmware::guest::AttestationReport),
+    Tdx(Box<crate::tdx::TdxVerificationResult>),
+    Sev(Box<sev::firmware::guest::AttestationReport>),
 }
 
 async fn appraise_tdx(
@@ -524,7 +579,13 @@ async fn appraise_tdx(
     };
     result.details.cpu_nonce_match =
         hex::decode(&fields.report_data).is_ok_and(|report_data| report_data == expected_cpu_nonce);
-    record_cpu_binding("tdx", expected_cpu_nonce, &fields.report_data, result.details.cpu_nonce_match, &[]);
+    record_cpu_binding(
+        "tdx",
+        expected_cpu_nonce,
+        &fields.report_data,
+        result.details.cpu_nonce_match,
+        &[],
+    );
     if !result.details.cpu_nonce_match {
         stage_error(
             result,
@@ -534,7 +595,7 @@ async fn appraise_tdx(
                 actual: fields.report_data.clone(),
             },
         );
-        return Some(ParsedCpu::Tdx(fields));
+        return Some(ParsedCpu::Tdx(Box::new(fields)));
     }
     let mut prefix = [0u8; 32];
     prefix.copy_from_slice(&expected_cpu_nonce[..32]);
@@ -554,7 +615,7 @@ async fn appraise_tdx(
             stage_error(result, "cpu", error);
         }
     }
-    Some(ParsedCpu::Tdx(fields))
+    Some(ParsedCpu::Tdx(Box::new(fields)))
 }
 
 async fn appraise_sev(
@@ -608,7 +669,7 @@ async fn appraise_sev(
                 actual: hex::encode(parsed.report_data),
             },
         );
-        return Some(ParsedCpu::Sev(parsed));
+        return Some(ParsedCpu::Sev(Box::new(parsed)));
     }
     match crate::snp::verify_snp_report(
         &raw,
@@ -631,10 +692,16 @@ async fn appraise_sev(
             stage_error(result, "cpu", error);
         }
     }
-    Some(ParsedCpu::Sev(parsed))
+    Some(ParsedCpu::Sev(Box::new(parsed)))
 }
 
-fn record_cpu_binding(tee: &str, expected: &[u8; 64], observed_hex: &str, matched: bool, raw: &[u8]) {
+fn record_cpu_binding(
+    tee: &str,
+    expected: &[u8; 64],
+    observed_hex: &str,
+    matched: bool,
+    raw: &[u8],
+) {
     crate::evidence::record_text(
         "prem-cpu-nonce-binding",
         "application/json",
@@ -670,8 +737,15 @@ async fn finalize(
             .provenance
             .as_ref()
             .map(|p| p.release_version.as_str());
-        checks.push(workload_row(workload, result.details.cpu_verified, catalog_release));
-        checks.push(model_row(result.details.model.as_deref(), outcome.definition.as_ref()));
+        checks.push(workload_row(
+            workload,
+            result.details.cpu_verified,
+            catalog_release,
+        ));
+        checks.push(model_row(
+            result.details.model.as_deref(),
+            outcome.definition.as_ref(),
+        ));
     }
     checks.extend(trustbase::policy_currency_checks(
         outcome.provenance.as_ref(),
@@ -766,13 +840,18 @@ fn model_row(
         check: "workload_model".into(),
         status: status.into(),
         reason,
-        evidence_urls: vec![format!("{}/measurements.json", trustbase::TRUSTBASE_BASE_URL)],
+        evidence_urls: vec![format!(
+            "{}/measurements.json",
+            trustbase::TRUSTBASE_BASE_URL
+        )],
         pinned_sha256: None,
         observed_sha256: None,
     }
 }
 
-pub(crate) fn parse_tdx_report(quote: &[u8]) -> Result<crate::tdx::TdxVerificationResult, VerifyError> {
+pub(crate) fn parse_tdx_report(
+    quote: &[u8],
+) -> Result<crate::tdx::TdxVerificationResult, VerifyError> {
     let parsed = dcap_qvl::quote::Quote::parse(quote).map_err(|e| VerifyError::TdxQuote {
         reason: format!("Prem TDX quote does not parse: {e}"),
     })?;
@@ -816,8 +895,9 @@ fn tdx_claims(td: &crate::tdx::TdxVerificationResult) -> Option<trustbase::TdxCl
 }
 
 fn canonical_base(base: &str) -> Result<String, VerifyError> {
-    let url = reqwest::Url::parse(base)
-        .map_err(|_| VerifyError::Decode { reason: "Invalid Prem gateway".into() })?;
+    let url = reqwest::Url::parse(base).map_err(|_| VerifyError::Decode {
+        reason: "Invalid Prem gateway".into(),
+    })?;
     if url.scheme() != "https"
         || url.host_str() != Some("gateway.prem.io")
         || url.port_or_known_default() != Some(443)
@@ -853,7 +933,9 @@ fn http_client() -> Result<reqwest::Client, VerifyError> {
         .tls_info(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| VerifyError::Network { reason: e.to_string() })
+        .map_err(|e| VerifyError::Network {
+            reason: e.to_string(),
+        })
 }
 
 async fn fetch_evidence(
@@ -867,10 +949,9 @@ async fn fetch_evidence(
     if let Some(key) = key {
         request = request.bearer_auth(key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| VerifyError::Network { reason: format!("{kind}: {e}") })?;
+    let response = request.send().await.map_err(|e| VerifyError::Network {
+        reason: format!("{kind}: {e}"),
+    })?;
     let status = response.status();
     let headers = response.headers().clone();
     let leaf = response
@@ -887,7 +968,10 @@ async fn fetch_evidence(
             "application/pkix-cert",
             Some(url),
             &leaf,
-            BTreeMap::from([("scope".into(), "response-only; not inference-route proof".into())]),
+            BTreeMap::from([(
+                "scope".into(),
+                "response-only; not inference-route proof".into(),
+            )]),
         );
     }
     let observation = PremResponseObservation {
@@ -910,7 +994,9 @@ async fn fetch_evidence(
     }
     if !status.is_success() {
         return Err(VerifyError::Network {
-            reason: format!("{kind} HTTP {status}; response artifact retained, not proof the API is absent"),
+            reason: format!(
+                "{kind} HTTP {status}; response artifact retained, not proof the API is absent"
+            ),
         });
     }
     Ok(CapturedResponse { body, observation })
@@ -954,9 +1040,10 @@ pub(crate) fn appraise_published_tdx_invariants(
     td: &crate::tdx::TdxVerificationResult,
     policy: &crate::policy::TdxPolicy,
 ) -> Result<(), VerifyError> {
-    let reference: PremTdxReference = serde_json::from_str(TDX_REFERENCE_JSON).map_err(|error| VerifyError::Policy {
-        reason: format!("Invalid Prem TDX reference policy: {error}"),
-    })?;
+    let reference: PremTdxReference =
+        serde_json::from_str(TDX_REFERENCE_JSON).map_err(|error| VerifyError::Policy {
+            reason: format!("Invalid Prem TDX reference policy: {error}"),
+        })?;
     appraise_tdx_with_reference(td, policy, &reference)
 }
 
@@ -966,7 +1053,10 @@ fn appraise_tdx_with_reference(
     reference: &PremTdxReference,
 ) -> Result<(), VerifyError> {
     let bad = |field: &str| VerifyError::Policy {
-        reason: format!("Prem published TDX invariant rejected: {field} ({})", reference.source_url),
+        reason: format!(
+            "Prem published TDX invariant rejected: {field} ({})",
+            reference.source_url
+        ),
     };
     let decode = |value: &str, len: usize| hex::decode(value).ok().filter(|v| v.len() == len);
     let attrs: [u8; 8] = decode(&td.td_attributes, 8)
@@ -979,13 +1069,18 @@ fn appraise_tdx_with_reference(
         return Err(bad("DEBUG must be off"));
     }
     crate::tdx::check_required_td_attributes(&attrs, &reference.tdattributes_required)?;
-    for (got, mask) in [(&attrs, reference.tdattributes_allowed), (&xfam, reference.xfam_allowed)] {
+    for (got, mask) in [
+        (&attrs, reference.tdattributes_allowed),
+        (&xfam, reference.xfam_allowed),
+    ] {
         if got.iter().zip(mask).any(|(v, mask)| *v & !mask != 0) {
             return Err(bad("allowed attribute/XFAM mask"));
         }
     }
     let svn = decode(&td.tee_tcb_svn, 16).ok_or_else(|| bad("TCB SVN width"))?;
-    let configured = policy.minimum_tee_tcb_svn_bytes().map_err(|_| bad("configured SVN"))?;
+    let configured = policy
+        .minimum_tee_tcb_svn_bytes()
+        .map_err(|_| bad("configured SVN"))?;
     if svn
         .iter()
         .zip(reference.tee_tcb_svn_min)
@@ -1010,7 +1105,11 @@ fn appraise_tdx_with_reference(
 }
 
 fn assurance_checks(details: &PremCheckDetails, outcome: &Outcome) -> Vec<PremAssuranceCheck> {
-    let urls: Vec<String> = details.responses.iter().map(|r| r.source_url.clone()).collect();
+    let urls: Vec<String> = details
+        .responses
+        .iter()
+        .map(|r| r.source_url.clone())
+        .collect();
     let session_observed = details.responses.iter().any(|r| r.session_header_present);
     let row = |check: &str, status: &str, reason: String| PremAssuranceCheck {
         check: check.into(),
@@ -1023,7 +1122,11 @@ fn assurance_checks(details: &PremCheckDetails, outcome: &Outcome) -> Vec<PremAs
     let mut checks = vec![
         row(
             "cpu_hardware_tcb_and_published_policy",
-            if details.cpu_verified { "verified" } else { "unproven" },
+            if details.cpu_verified {
+                "verified"
+            } else {
+                "unproven"
+            },
             if details.cpu_module == "none" {
                 "No CPU attestation report was returned, so manufacturer verification, the 64-byte report_data binding and the published production invariants could not run.".to_string()
             } else {
@@ -1036,13 +1139,19 @@ fn assurance_checks(details: &PremCheckDetails, outcome: &Outcome) -> Vec<PremAs
         ),
         row(
             "returned_gpu_evidence",
-            if details.gpu_verified { "verified" } else { "unproven" },
+            if details.gpu_verified {
+                "verified"
+            } else {
+                "unproven"
+            },
             if details.gpu_advertised {
                 "Every returned detached GPU requires NVIDIA signature, issuer/time/nonce, set/digest and full NRAS security claims; missing evidence never passes.".to_string()
             } else if details.cpu_module == "none" {
-                "No attestation report was returned, so there was no GPU evidence to appraise.".to_string()
+                "No attestation report was returned, so there was no GPU evidence to appraise."
+                    .to_string()
             } else {
-                "The unified report carried gpu: Absent; no GPU evidence was returned to appraise.".to_string()
+                "The unified report carried gpu: Absent; no GPU evidence was returned to appraise."
+                    .to_string()
             },
         ),
     ];
@@ -1092,7 +1201,11 @@ fn assurance_checks(details: &PremCheckDetails, outcome: &Outcome) -> Vec<PremAs
         .filter(|_| details.gpu_verified)
         .and_then(|count| u64::try_from(count).ok());
     let committed = details.committed_gpu_count.filter(|_| details.cpu_verified);
-    let manifest = details.manifest.as_ref().and_then(|m| m.init_data.as_ref()).map(|init| init.gpus);
+    let manifest = details
+        .manifest
+        .as_ref()
+        .and_then(|m| m.init_data.as_ref())
+        .map(|init| init.gpus);
     let (status, reason) = match (committed, attested) {
         (Some(committed), _) if manifest.is_some_and(|gpus| gpus != committed) => (
             "failed",

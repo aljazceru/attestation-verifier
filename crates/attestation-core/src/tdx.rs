@@ -151,9 +151,14 @@ impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TcbNotUpToDate { status } => write!(f, "TCB status is not UpToDate: {status}"),
-            Self::Advisories { advisory_ids } => write!(f, "Intel advisories are open: {advisory_ids:?}"),
+            Self::Advisories { advisory_ids } => {
+                write!(f, "Intel advisories are open: {advisory_ids:?}")
+            }
             Self::TcbComponentNotUpToDate { platform, qe } => {
-                write!(f, "TCB component status is not UpToDate: platform={platform}, qe={qe}")
+                write!(
+                    f,
+                    "TCB component status is not UpToDate: platform={platform}, qe={qe}"
+                )
             }
             Self::TcbSvnBelowMinimum { tee_tcb_svn } => {
                 write!(f, "TCB SVN below minimum: {}", hex(tee_tcb_svn))
@@ -162,8 +167,12 @@ impl fmt::Display for Finding {
                 write!(f, "MRSEAM not in allowlist: {}", hex(mr_seam))
             }
             Self::TdAttributeDebugSet => write!(f, "TDATTRIBUTES DEBUG bit 0 is set"),
-            Self::TdAttributeRequiredMissing { bit } => write!(f, "TDATTRIBUTES required bit {bit} is not set"),
-            Self::TdAttributeDisallowed { bit } => write!(f, "TDATTRIBUTES bit {bit} is not allowed"),
+            Self::TdAttributeRequiredMissing { bit } => {
+                write!(f, "TDATTRIBUTES required bit {bit} is not set")
+            }
+            Self::TdAttributeDisallowed { bit } => {
+                write!(f, "TDATTRIBUTES bit {bit} is not allowed")
+            }
             Self::XfamDisallowed { bit } => write!(f, "XFAM bit {bit} is not allowed"),
         }
     }
@@ -212,7 +221,9 @@ pub fn appraise(facts: &TdxFacts, policy: &TdxPolicy) -> Vec<Finding> {
 pub fn appraise_tcb(tcb: &TcbFacts) -> Vec<Finding> {
     let mut findings = Vec::new();
     if tcb.status != "UpToDate" {
-        findings.push(Finding::TcbNotUpToDate { status: tcb.status.clone() });
+        findings.push(Finding::TcbNotUpToDate {
+            status: tcb.status.clone(),
+        });
     }
     if tcb.platform_status != TcbStatus::UpToDate || tcb.qe_status != TcbStatus::UpToDate {
         findings.push(Finding::TcbComponentNotUpToDate {
@@ -221,18 +232,31 @@ pub fn appraise_tcb(tcb: &TcbFacts) -> Vec<Finding> {
         });
     }
     if !tcb.advisory_ids.is_empty() {
-        findings.push(Finding::Advisories { advisory_ids: tcb.advisory_ids.clone() });
+        findings.push(Finding::Advisories {
+            advisory_ids: tcb.advisory_ids.clone(),
+        });
     }
     findings
 }
 
 pub fn appraise_report(report: &TdReportFacts, policy: &TdxPolicy) -> Vec<Finding> {
     let mut findings = Vec::new();
-    if !report.tee_tcb_svn.iter().zip(policy.minimum_tee_tcb_svn).all(|(a, m)| *a >= m) {
-        findings.push(Finding::TcbSvnBelowMinimum { tee_tcb_svn: report.tee_tcb_svn });
+    if !report
+        .tee_tcb_svn
+        .iter()
+        .zip(policy.minimum_tee_tcb_svn)
+        .all(|(a, m)| *a >= m)
+    {
+        findings.push(Finding::TcbSvnBelowMinimum {
+            tee_tcb_svn: report.tee_tcb_svn,
+        });
     }
-    if !policy.accepted_mr_seams.is_empty() && !policy.accepted_mr_seams.contains(&hex(&report.mr_seam)) {
-        findings.push(Finding::MrSeamNotAllowlisted { mr_seam: report.mr_seam });
+    if !policy.accepted_mr_seams.is_empty()
+        && !policy.accepted_mr_seams.contains(&hex(&report.mr_seam))
+    {
+        findings.push(Finding::MrSeamNotAllowlisted {
+            mr_seam: report.mr_seam,
+        });
     }
     if report.td_attributes[0] & 1 != 0 {
         findings.push(Finding::TdAttributeDebugSet);

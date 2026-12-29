@@ -79,7 +79,10 @@ impl std::fmt::Display for BodyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Base64TooLong { limit } => {
-                write!(f, "attestation body exceeds the {limit}-character base64 limit")
+                write!(
+                    f,
+                    "attestation body exceeds the {limit}-character base64 limit"
+                )
             }
             Self::NotBase64(error) => write!(f, "body is not valid base64: {error}"),
             Self::NotGzip(error) => {
@@ -233,21 +236,22 @@ impl std::fmt::Display for Finding {
         match self {
             Self::MeasurementMissing { field } => write!(f, "release names no {field}"),
             Self::MeasurementMismatch { field } => write!(f, "release {field} differs"),
-            Self::ImageNotDigestPinned(image) => write!(f, "image is not pinned by digest: {image}"),
+            Self::ImageNotDigestPinned(image) => {
+                write!(f, "image is not pinned by digest: {image}")
+            }
         }
     }
 }
 
 pub fn appraise_measurements(release: &Measurements, live: &LiveMeasurements) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let mut compare = |field: &'static str, expected: &Option<String>, actual: &str| {
-        match expected {
-            None => findings.push(Finding::MeasurementMissing { field }),
-            Some(expected) if !expected.eq_ignore_ascii_case(actual) => {
-                findings.push(Finding::MeasurementMismatch { field })
-            }
-            _ => {}
+    let mut compare = |field: &'static str, expected: &Option<String>, actual: &str| match expected
+    {
+        None => findings.push(Finding::MeasurementMissing { field }),
+        Some(expected) if !expected.eq_ignore_ascii_case(actual) => {
+            findings.push(Finding::MeasurementMismatch { field })
         }
+        _ => {}
     };
     match live {
         LiveMeasurements::Snp { measurement } => {
@@ -327,7 +331,12 @@ pub fn unpinned_images(images: &[String]) -> Vec<String> {
                 .trim_matches(|c: char| c == '"' || c == '\'');
             let digest_hex: String = cleaned
                 .split_once("@sha256:")
-                .map(|(_, digest)| digest.chars().take_while(|c| c.is_ascii_hexdigit()).collect())
+                .map(|(_, digest)| {
+                    digest
+                        .chars()
+                        .take_while(|c| c.is_ascii_hexdigit())
+                        .collect()
+                })
                 .unwrap_or_default();
             digest_hex.len() != 64 || digest_hex.chars().all(|c| c == '0')
         })
@@ -348,11 +357,14 @@ pub fn router_model_repo(config_yml: &[u8], model: &str) -> Result<Option<String
         .and_then(|entry| entry.get("repo"))
     {
         None => Ok(None),
-        Some(repo) => repo.as_str().map(|repo| Some(repo.to_owned())).ok_or_else(|| {
-            Error(format!(
-                "router config.yml models.{model}.repo is not a string"
-            ))
-        }),
+        Some(repo) => repo
+            .as_str()
+            .map(|repo| Some(repo.to_owned()))
+            .ok_or_else(|| {
+                Error(format!(
+                    "router config.yml models.{model}.repo is not a string"
+                ))
+            }),
     }
 }
 

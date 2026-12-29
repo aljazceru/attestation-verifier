@@ -86,7 +86,10 @@ fn good_gpu_claims(nonce_hex: &str) -> Value {
     claims(&[
         ("measres", Value::from("success")),
         ("eat_nonce", Value::from(nonce_hex)),
-        ("ueid", Value::from("GPU-00000000-0000-0000-0000-000000000000")),
+        (
+            "ueid",
+            Value::from("GPU-00000000-0000-0000-0000-000000000000"),
+        ),
         ("secboot", Value::from(true)),
         ("dbgstat", Value::from("disabled")),
         ("hwmodel", Value::from("H100")),
@@ -154,10 +157,7 @@ fn valid_eat(
         }
         let jwt = sign_jwt(keys, "test-kid", &claims);
         let digest = hex_encode(&Sha256::digest(jwt.as_bytes()));
-        submods.insert(
-            module.to_string(),
-            json!([submod_tag, ["SHA-256", digest]]),
-        );
+        submods.insert(module.to_string(), json!([submod_tag, ["SHA-256", digest]]));
         gpu_jwts.insert(module.to_string(), jwt);
     }
     let overall = sign_jwt(
@@ -227,18 +227,14 @@ fn monitor_verdicts(findings: &[Finding]) -> (Vec<String>, Vec<String>) {
             Finding::MissingIssuer | Finding::UnexpectedIssuer { .. } => {
                 fail("overall issuer invalid".into())
             }
-            Finding::MissingClaimsVersion => {
-                gap("overall token has no x-nvidia-ver".into())
-            }
+            Finding::MissingClaimsVersion => gap("overall token has no x-nvidia-ver".into()),
             Finding::UnexpectedClaimsVersion { actual, .. } => gap(format!(
                 "unrecognized NRAS claims version {actual}; appraisal unproven"
             )),
             Finding::OverallResultNotTrue { .. } => {
                 fail("x-nvidia-overall-att-result is not true".into())
             }
-            Finding::MissingExp | Finding::GpuMissingExp { .. } => {
-                fail("no exp claim".into())
-            }
+            Finding::MissingExp | Finding::GpuMissingExp { .. } => fail("no exp claim".into()),
             Finding::MalformedTimeClaim { claim } => {
                 if *claim == "exp" {
                     fail("exp claim is not an integer".into())
@@ -284,17 +280,13 @@ fn monitor_verdicts(findings: &[Finding]) -> (Vec<String>, Vec<String>) {
             Finding::GpuMissingEatNonce { .. } | Finding::GpuEatNonceMismatch { .. } => {
                 fail("eat_nonce does not bind the verifier nonce".into())
             }
-            Finding::GpuMissingIssuer { .. } => {
-                gap("no iss claim on detached GPU token".into())
-            }
+            Finding::GpuMissingIssuer { .. } => gap("no iss claim on detached GPU token".into()),
             Finding::GpuUnexpectedIssuer { .. } => fail("unexpected issuer".into()),
             Finding::GpuMeasresNotSuccess { .. } => fail("measres is not success".into()),
             Finding::GpuRequiredClaimNotTrue { .. } | Finding::GpuRequiredClaimMissing { .. } => {
                 fail("required GPU claim is not true".into())
             }
-            Finding::GpuCertChainMissing { .. } => {
-                gap("cert chain claim missing".into())
-            }
+            Finding::GpuCertChainMissing { .. } => gap("cert chain claim missing".into()),
             Finding::GpuCertChainRevoked { .. }
             | Finding::GpuCertChainStatusInvalid { .. }
             | Finding::GpuCertChainOcspStatusInvalid { .. }
@@ -319,9 +311,7 @@ fn monitor_verdicts(findings: &[Finding]) -> (Vec<String>, Vec<String>) {
             Finding::GpuMissingUeid { .. } => {
                 gap("has no device identity; distinct-device coverage unproven".into())
             }
-            Finding::GpuDuplicateUeid { .. } => {
-                fail("duplicates another GPU UEID".into())
-            }
+            Finding::GpuDuplicateUeid { .. } => fail("duplicates another GPU UEID".into()),
         }
     }
     (failures, gaps)
@@ -338,10 +328,9 @@ fn has(failures: &[String], needle: &str) -> bool {
 
 #[test]
 fn parses_detached_eat() {
-    let parsed = nvidia::parse_detached_eat(
-        r#"[["JWT","overall.token.here"],{"GPU0":"gpu.jwt.here"}]"#,
-    )
-    .expect("parse");
+    let parsed =
+        nvidia::parse_detached_eat(r#"[["JWT","overall.token.here"],{"GPU0":"gpu.jwt.here"}]"#)
+            .expect("parse");
     assert_eq!(parsed.overall_token, "overall.token.here");
     assert_eq!(parsed.gpu_tokens["GPU0"], "gpu.jwt.here");
 }
@@ -367,18 +356,18 @@ fn accepts_fully_valid_eat() {
     let eat = one_gpu_eat(&keys, &nonce_hex);
     let facts = authenticate(&eat, &keys);
     let found = nvidia::appraise(&facts, &monitor_policy(&nonce_hex, NOW));
-    assert_eq!(found, vec![Finding::SubmodDigestTagNotDigest {
-        module: "GPU0".into()
-    }]);
+    assert_eq!(
+        found,
+        vec![Finding::SubmodDigestTagNotDigest {
+            module: "GPU0".into()
+        }]
+    );
     let (failures, gaps) = monitor_verdicts(&found);
     assert!(failures.is_empty() && gaps.is_empty());
     assert!(monitor_passed(&facts, &found));
     assert_eq!(facts.gpus.len(), 1);
     assert_eq!(facts.gpus[0].module, "GPU0");
-    assert_eq!(
-        facts.gpus[0].claims["hwmodel"].as_str(),
-        Some("H100")
-    );
+    assert_eq!(facts.gpus[0].claims["hwmodel"].as_str(), Some("H100"));
 }
 
 #[test]
@@ -477,10 +466,7 @@ fn rejects_extra_detached_module() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from(NVIDIA_NRAS_CLAIMS_VERSION)),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt, "GPU1": extra}]).to_string();
@@ -488,7 +474,9 @@ fn rejects_extra_detached_module() {
     let found = nvidia::appraise(&facts, &monitor_policy(&nonce_hex, NOW));
     let (failures, _) = monitor_verdicts(&found);
     assert!(has(&failures, "does not match overall submods"));
-    assert!(found.iter().any(|f| matches!(f, Finding::SubmodSetMismatch { .. })));
+    assert!(found
+        .iter()
+        .any(|f| matches!(f, Finding::SubmodSetMismatch { .. })));
 }
 
 #[test]
@@ -512,10 +500,7 @@ fn rejects_wrong_algorithm() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from(NVIDIA_NRAS_CLAIMS_VERSION)),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
@@ -542,10 +527,7 @@ fn rejects_expired_token() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from(NVIDIA_NRAS_CLAIMS_VERSION)),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
@@ -598,9 +580,24 @@ fn submod_digest_forms() {
     let digest = hex_encode(&Sha256::digest(gpu_jwt.as_bytes()));
     for (entry, expected) in [
         (json!(["GPU0", ["SHA-256", digest]]), None),
-        (json!(["GPU0", ["SHA-384", digest]]), Some(Finding::SubmodDigestMalformed { module: "GPU0".into() })),
-        (json!("not-an-array"), Some(Finding::SubmodDigestMalformed { module: "GPU0".into() })),
-        (json!(["GPU0", ["SHA-256", "zz"]]), Some(Finding::SubmodDigestMalformed { module: "GPU0".into() })),
+        (
+            json!(["GPU0", ["SHA-384", digest]]),
+            Some(Finding::SubmodDigestMalformed {
+                module: "GPU0".into(),
+            }),
+        ),
+        (
+            json!("not-an-array"),
+            Some(Finding::SubmodDigestMalformed {
+                module: "GPU0".into(),
+            }),
+        ),
+        (
+            json!(["GPU0", ["SHA-256", "zz"]]),
+            Some(Finding::SubmodDigestMalformed {
+                module: "GPU0".into(),
+            }),
+        ),
     ] {
         let overall = sign_jwt(
             &keys,
@@ -663,10 +660,7 @@ fn overall_failure_result_is_not_a_pass() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from(NVIDIA_NRAS_CLAIMS_VERSION)),
             ("x-nvidia-overall-att-result", Value::from(false)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
@@ -690,10 +684,7 @@ fn unexpected_claims_version_is_a_gap_not_a_failure() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from("4.0")),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
@@ -709,7 +700,9 @@ fn unexpected_claims_version_is_a_gap_not_a_failure() {
     )));
     let (failures, gaps) = monitor_verdicts(&found);
     assert!(failures.is_empty(), "{failures:?}");
-    assert!(gaps.iter().any(|g| g.contains("unrecognized NRAS claims version 4.0")));
+    assert!(gaps
+        .iter()
+        .any(|g| g.contains("unrecognized NRAS claims version 4.0")));
     assert!(!monitor_passed(&facts, &found));
 }
 
@@ -729,10 +722,7 @@ fn missing_security_config_claims_are_gaps_not_failures() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from(NVIDIA_NRAS_CLAIMS_VERSION)),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
@@ -742,8 +732,12 @@ fn missing_security_config_claims_are_gaps_not_failures() {
     assert!(failures.is_empty(), "{failures:?}");
     assert!(!gaps.is_empty());
     assert!(!monitor_passed(&facts, &found));
-    assert!(found.contains(&Finding::GpuMissingSecboot { module: "GPU0".into() }));
-    assert!(found.contains(&Finding::GpuMissingDbgstat { module: "GPU0".into() }));
+    assert!(found.contains(&Finding::GpuMissingSecboot {
+        module: "GPU0".into()
+    }));
+    assert!(found.contains(&Finding::GpuMissingDbgstat {
+        module: "GPU0".into()
+    }));
 }
 
 #[test]
@@ -798,10 +792,7 @@ fn forged_gpu_nonce_fails_binding() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from(NVIDIA_NRAS_CLAIMS_VERSION)),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
@@ -845,10 +836,7 @@ fn detached_token_without_iss_is_a_gap_not_a_failure() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from(NVIDIA_NRAS_CLAIMS_VERSION)),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU0": ["GPU0", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU0": ["GPU0", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU0": gpu_jwt}]).to_string();
@@ -888,10 +876,7 @@ fn captured_nvidia_eat_passes_full_appraisal() {
     );
     assert!(monitor_passed(&facts, &found));
     assert_eq!(facts.gpus.len(), 8);
-    assert_eq!(
-        facts.gpus[0].claims["hwmodel"].as_str(),
-        Some("GB100")
-    );
+    assert_eq!(facts.gpus[0].claims["hwmodel"].as_str(), Some("GB100"));
     assert!(facts
         .gpus
         .iter()
@@ -942,7 +927,9 @@ fn sdk_and_monitor_disagree_on_nonce_case() {
         ("submods", json!({})),
     ]);
     let token = sign_jwt(&keys, "test-kid", &overall_claims);
-    let facts = jwks(&keys).authenticate_overall(&token).expect("authenticate");
+    let facts = jwks(&keys)
+        .authenticate_overall(&token)
+        .expect("authenticate");
 
     let sdk = nvidia::appraise_overall(&facts, &sdk_policy(&nonce_hex, NOW));
     assert!(sdk.contains(&Finding::EatNonceMismatch {
@@ -951,7 +938,9 @@ fn sdk_and_monitor_disagree_on_nonce_case() {
     }));
 
     let monitor = nvidia::appraise_overall(&facts, &monitor_policy(&nonce_hex, NOW));
-    assert!(!monitor.iter().any(|f| matches!(f, Finding::EatNonceMismatch { .. })));
+    assert!(!monitor
+        .iter()
+        .any(|f| matches!(f, Finding::EatNonceMismatch { .. })));
 }
 
 #[test]
@@ -967,10 +956,7 @@ fn sdk_and_monitor_disagree_on_claims_version() {
             ("eat_nonce", Value::from(nonce_hex.as_str())),
             ("x-nvidia-ver", Value::from("4.0")),
             ("x-nvidia-overall-att-result", Value::from(true)),
-            (
-                "submods",
-                json!({"GPU-0": ["DIGEST", ["SHA-256", digest]]}),
-            ),
+            ("submods", json!({"GPU-0": ["DIGEST", ["SHA-256", digest]]})),
         ]),
     );
     let eat = json!([["JWT", overall], {"GPU-0": gpu_jwt}]).to_string();
@@ -1043,7 +1029,10 @@ fn monitor_request_payload_shape() {
         NrasPayloadShape::EvidenceFieldsOnly,
     )
     .unwrap_err();
-    assert!(matches!(err, nvidia::NvidiaError::NonceMismatch { .. }), "{err}");
+    assert!(
+        matches!(err, nvidia::NvidiaError::NonceMismatch { .. }),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1080,12 +1069,17 @@ fn monitor_helpers() {
         nvidia::extract_eat_overall_token(&value),
         Some("overall.jwt.here")
     );
-    assert_eq!(nvidia::extract_eat_overall_token(&json!({"token": "t.j.w"})), Some("t.j.w"));
+    assert_eq!(
+        nvidia::extract_eat_overall_token(&json!({"token": "t.j.w"})),
+        Some("t.j.w")
+    );
     let nested = json!({"outer": {"jwt": "a.b.c"}});
     assert_eq!(nvidia::extract_eat_overall_token(&nested), None);
     assert_eq!(nvidia::extract_nras_token(&nested), Some("a.b.c"));
 
-    assert!(nvidia::payload_has_gpu_evidence(r#"{"evidence_list":[{"evidence":"x"}]}"#));
+    assert!(nvidia::payload_has_gpu_evidence(
+        r#"{"evidence_list":[{"evidence":"x"}]}"#
+    ));
     assert!(nvidia::payload_has_gpu_evidence(r#"{"evidence":"x"}"#));
     assert!(nvidia::payload_has_gpu_evidence("raw-evidence-string"));
     assert!(!nvidia::payload_has_gpu_evidence(r#"{"evidence_list":[]}"#));
